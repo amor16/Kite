@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kite · 启动器 — 设计稿 v2</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  font-family:"Microsoft YaHei UI","Segoe UI Variable Display","Segoe UI","PingFang SC",sans-serif;
+  background:
+    radial-gradient(900px 640px at 16% 10%, #FDFBF6, transparent 62%),
+    radial-gradient(820px 600px at 84% 6%, #F8F4EB, transparent 62%),
+    radial-gradient(1000px 720px at 58% 102%, #EEE9DF, transparent 62%),
+    #EDEAE2;
+  display:flex;align-items:center;justify-content:center;
+  overflow:hidden;color:#1C1C1C;-webkit-font-smoothing:antialiased;
+}
+:root{
+  --panel:#FBFAF7;
+  --card:#FFFFFF;
+  --line:#EAE6DC;
+  --line2:#F1EDE4;
+  --txt:#1C1C1C;
+  --txt2:#6E6C67;
+  --txt3:#A6A29A;
+  --accent:#FF6A2B;
+  --accent-soft:#FFF1E9;
+}
+.stage{transform:scale(var(--s,1));transform-origin:center center}
+
+/* ===== 面板 ===== */
+.board{
+  width:1360px;height:760px;border-radius:20px;background:var(--panel);
+  border:1px solid #E6E1D6;
+  box-shadow:0 30px 90px rgba(92,74,48,.20), 0 2px 10px rgba(92,74,48,.07), inset 0 1px 0 #fff;
+  display:grid;grid-template-rows:88px 1fr 56px;overflow:hidden;position:relative;
+}
+
+/* ===== 顶部 ===== */
+.bar{display:flex;align-items:center;gap:22px;padding:0 24px;position:relative}
+.bar::after{content:'';position:absolute;left:24px;right:24px;bottom:0;height:1px;background:var(--line2)}
+.search{
+  flex:1;height:52px;border-radius:12px;background:#fff;border:1px solid var(--line);
+  display:flex;align-items:center;gap:12px;padding:0 16px 0 0;position:relative;overflow:hidden;
+  box-shadow:0 1px 2px rgba(120,100,70,.04);
+}
+.search::before{content:'';position:absolute;left:0;top:13px;bottom:13px;width:3px;border-radius:0 3px 3px 0;background:var(--accent)}
+.search svg.ico{width:18px;height:18px;stroke:#B9B4A8;stroke-width:1.8;fill:none;margin-left:16px}
+.search .inp{flex:1;font-size:14.5px;color:var(--txt);min-height:20px;line-height:20px;outline:none}
+.search .inp:empty::before{content:'搜索网页或应用…';color:var(--txt3)}
+.search .hint{font-size:11px;color:var(--txt3);letter-spacing:.3px;white-space:nowrap}
+
+.clock{display:flex;flex-direction:column;align-items:flex-end;gap:2px;min-width:88px}
+.clock b{font-size:30px;font-weight:600;letter-spacing:-1.2px;font-variant-numeric:tabular-nums;line-height:1}
+.clock span{font-size:11px;color:var(--txt3)}
+
+.timer{
+  height:44px;padding:0 16px 0 14px;border-radius:22px;background:var(--accent);color:#fff;
+  display:flex;align-items:center;gap:10px;box-shadow:0 6px 16px rgba(255,106,43,.28);cursor:pointer;
+  user-select:none;transition:transform .12s;
+}
+.timer:active{transform:scale(.97)}
+.timer svg{width:15px;height:15px;stroke:#fff;stroke-width:1.9;fill:none}
+.timer b{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.5px}
+.timer .pp{display:flex;gap:2.5px;margin-left:2px}
+.timer .pp i{width:3px;height:12px;border-radius:1px;background:rgba(255,255,255,.9);display:block}
+
+/* ===== 主体 ===== */
+.content{display:grid;grid-template-columns:1fr 452px;gap:16px;padding:16px 24px 16px;overflow:hidden}
+.left{display:flex;flex-direction:column;gap:14px;min-width:0}
+.right{display:flex;flex-direction:column;gap:14px;min-width:0}
+
+/* 分组卡 */
+.group{
+  flex:1;background:var(--card);border:1px solid var(--line2);border-radius:14px;
+  padding:18px 18px 16px;display:flex;flex-direction:column;min-height:0;
+  box-shadow:0 1px 2px rgba(120,100,70,.03);
+}
+.g-head{display:flex;align-items:center;gap:7px;margin-bottom:12px;flex:none}
+.g-head .no{font-size:10.5px;color:var(--txt3);font-variant-numeric:tabular-nums;letter-spacing:.5px}
+.g-head .sl{font-size:10.5px;color:#CCC7BA;letter-spacing:1px}
+.g-head b{font-size:13px;font-weight:600;letter-spacing:.3px}
+.g-head .ic{margin-left:auto;opacity:.35}
+.g-head .ic svg{width:14px;height:14px;stroke:#8A857A;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+
+.g-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;flex:1;align-content:start}
+.app{display:flex;flex-direction:column;align-items:center;gap:7px;padding:4px 0;border-radius:10px;
+  cursor:pointer;transition:background .13s,opacity .18s;position:relative}
+.app:hover{background:#FAF8F3}
+.app:active .sq{transform:scale(.92)}
+.app.dim{opacity:.22}
+.sq{
+  width:58px;height:58px;border-radius:15px;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(155deg,var(--c1),var(--c2));position:relative;
+  box-shadow:0 3px 8px rgba(60,50,35,.14), inset 0 1px 0 rgba(255,255,255,.3);
+  transition:transform .12s;
+}
+.sq svg{width:27px;height:27px;stroke:#fff;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round;
+  filter:drop-shadow(0 1px 1px rgba(0,0,0,.18))}
+.sq svg text{stroke:none;fill:#fff}
+.app span.nm{font-size:10.5px;color:var(--txt2);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:center}
+.app .dot{position:absolute;top:6px;right:calc(50% - 30px);width:8px;height:8px;border-radius:50%;
+  background:#2BC46A;border:2px solid #fff;box-sizing:content-box}
+.app .bdg{position:absolute;top:2px;right:calc(50% - 30px);min-width:15px;height:15px;border-radius:8px;
+  background:#F03E3E;color:#fff;font-size:9px;font-weight:700;display:flex;align-items:center;justify-content:center;
+  padding:0 3.5px;border:2px solid #fff;box-sizing:content-box}
+
+/* 右侧卡片 */
+.card{background:var(--card);border:1px solid var(--line2);border-radius:14px;padding:14px 16px;
+  box-shadow:0 1px 2px rgba(120,100,70,.03);display:flex;flex-direction:column;min-height:0}
+.card .g-head{margin-bottom:10px}
+
+/* 倒计时卡 */
+.cd{margin-top:2px}
+.cd .lbl{font-size:11.5px;color:var(--txt2);display:flex;align-items:center;gap:6px}
+.cd .big{font-size:27px;font-weight:600;letter-spacing:-.8px;font-variant-numeric:tabular-nums;margin:5px 0 10px;display:flex;align-items:baseline;gap:8px}
+.cd .big em{font-style:normal;font-size:13px;font-weight:400;color:var(--txt2);letter-spacing:0}
+.pbar{height:6px;border-radius:3px;background:#F1EDE4;overflow:hidden}
+.pbar i{display:block;height:100%;width:63%;border-radius:3px;background:linear-gradient(90deg,#FF9A5C,var(--accent))}
+.chips{display:flex;gap:8px;margin-top:12px}
+.chip{flex:1;height:30px;border-radius:8px;background:#FAF8F3;border:1px solid var(--line2);
+  display:flex;align-items:center;justify-content:center;gap:6px;font-size:11px;color:var(--txt2);white-space:nowrap}
+.chip b{color:var(--txt);font-weight:600;font-variant-numeric:tabular-nums}
+.chip .em{font-size:12px}
+
+/* 日历卡 */
+.week{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:2px}
+.day{border-radius:10px;padding:8px 0 7px;display:flex;flex-direction:column;align-items:center;gap:3px;
+  background:#FAF8F3;border:1px solid transparent;cursor:pointer}
+.day .dn{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1}
+.day .dw{font-size:9.5px;color:var(--txt3)}
+.day .ev{display:flex;gap:2px;height:4px;align-items:center}
+.day .ev i{width:3px;height:3px;border-radius:50%;background:#C9C3B6;display:block}
+.day.on{background:var(--accent);border-color:var(--accent);box-shadow:0 6px 14px rgba(255,106,43,.26)}
+.day.on .dn{color:#fff}
+.day.on .dw{color:rgba(255,255,255,.82)}
+.day.on .ev i{background:rgba(255,255,255,.9)}
+
+/* 待办卡 */
+.td-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.td-head b{font-size:12px;font-weight:600;color:var(--txt2)}
+.td-head .n{font-size:10.5px;color:var(--txt3);margin-left:auto;font-variant-numeric:tabular-nums}
+.todo{display:flex;align-items:center;gap:9px;padding:7px 6px;margin:0 -6px;border-radius:7px;cursor:pointer}
+.todo:hover{background:#FAF8F3}
+.cb{width:14px;height:14px;border-radius:4px;border:1.5px solid #CFC9BC;flex:none;position:relative}
+.cb.on{background:#2BC46A;border-color:#2BC46A}
+.cb.on::after{content:'';position:absolute;left:3.5px;top:1px;width:5px;height:8px;
+  border-right:1.8px solid #fff;border-bottom:1.8px solid #fff;transform:rotate(40deg)}
+.todo .ti{font-size:12px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.todo .ti.done{color:var(--txt3);text-decoration:line-through}
+.todo .tm{margin-left:auto;font-size:10px;color:var(--txt3);white-space:nowrap}
+.sep{height:1px;background:var(--line2);margin:9px 0 8px}
+.addtd{margin-top:auto;padding:9px 6px 0;margin-left:-6px;display:flex;align-items:center;gap:7px;
+  font-size:11.5px;color:#B9B4A8;cursor:pointer;transition:color .13s}
+.addtd svg{width:11px;height:11px;stroke:#C4BEAF;stroke-width:2.2;fill:none;transition:stroke .13s}
+.addtd:hover{color:var(--accent)}
+.addtd:hover svg{stroke:var(--accent)}
+
+/* ===== 底部托盘条 ===== */
+.dock{border-top:1px solid var(--line2);display:flex;align-items:center;gap:14px;padding:0 24px;background:#FAF8F3}
+.dock .cap{font-size:11.5px;color:var(--txt2);display:flex;align-items:center;gap:6px;white-space:nowrap}
+.dock .cap svg{width:11px;height:11px;stroke:#A6A29A;stroke-width:2;fill:none}
+.dock .line{width:1px;height:22px;background:var(--line);flex:none}
+.tray{display:flex;align-items:center;gap:8px}
+.tray .t{width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(155deg,var(--c1),var(--c2));position:relative;cursor:pointer;
+  box-shadow:0 1px 3px rgba(60,50,35,.16);transition:transform .12s}
+.tray .t:hover{transform:translateY(-1px)}
+.tray .t:active{transform:scale(.93)}
+.tray .t svg{width:15px;height:15px;stroke:#fff;stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.tray .t .bdg{position:absolute;top:-4px;right:-4px;min-width:13px;height:13px;border-radius:7px;background:#F03E3E;
+  color:#fff;font-size:8.5px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 3px;
+  border:1.5px solid #FAF8F3;box-sizing:content-box}
+.tray .more{width:30px;height:30px;border-radius:8px;border:1px dashed #D6D0C2;display:flex;align-items:center;
+  justify-content:center;color:#B9B4A8;font-size:14px;cursor:pointer}
+.dock .sp{flex:1}
+.dock .act{width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.dock .act:hover{background:#F1EDE4}
+.dock .act svg{width:16px;height:16px;stroke:#8A857A;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+
+/* 反馈 */
+#toast{position:fixed;left:50%;bottom:70px;transform:translate(-50%,10px);opacity:0;pointer-events:none;
+  background:#262320;color:#fff;border-radius:9px;padding:8px 15px;font-size:12px;
+  box-shadow:0 12px 30px rgba(60,50,35,.28);transition:.2s;z-index:300;white-space:nowrap}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8.5 7.5 4 12l4.5 4.5"/><path d="M15.5 7.5 20 12l-4.5 4.5"/><path d="M13.4 5.4 10.6 18.6"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7.2 9.8 10 12l-2.8 2.2"/><path d="M12.4 14.4h4"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6.5" cy="4.6" r="1.8"/><circle cx="6.5" cy="19.4" r="1.8"/><circle cx="17.5" cy="9.4" r="1.8"/><path d="M6.5 6.4v11.2"/><path d="M17.5 11.2c0 3.6-3.6 4-8 4"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path d="M9.2 20.4v-2.6c-2.4.5-3-1.1-3-1.1-.4-1-1-1.3-1-1.3-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.8.8.1-.6.4-1.1.6-1.3-2-.2-4.1-1-4.1-4.4 0-1 .3-1.8.9-2.4-.1-.2-.4-1.1.1-2.3 0 0 .7-.2 2.4.9a8.3 8.3 0 0 1 4.4 0c1.7-1.1 2.4-.9 2.4-.9.5 1.2.2 2.1.1 2.3.6.6.9 1.4.9 2.4 0 3.4-2.1 4.2-4.1 4.4.4.3.7 1 .7 2v3"/></symbol>
+  <symbol id="i-docker" viewBox="0 0 24 24"><rect x="3.5" y="11" width="3.4" height="3.4" rx=".6"/><rect x="8" y="11" width="3.4" height="3.4" rx=".6"/><rect x="12.5" y="11" width="3.4" height="3.4" rx=".6"/><rect x="8" y="6.8" width="3.4" height="3.4" rx=".6"/><rect x="12.5" y="6.8" width="3.4" height="3.4" rx=".6"/><path d="M3 17.6c2.5 2 12.4 2.6 16.2-1.4.8-.9 1.3-1.9 1.5-2.9"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="6.2" rx="6.8" ry="2.5"/><path d="M5.2 6.2v11.6c0 1.4 3 2.5 6.8 2.5s6.8-1.1 6.8-2.5V6.2"/><path d="M5.2 12c0 1.4 3 2.5 6.8 2.5s6.8-1.1 6.8-2.5"/></symbol>
+  <symbol id="i-cursor" viewBox="0 0 24 24"><path d="M6 3.4 18.6 12l-6 1.4L10.4 20z"/></symbol>
+  <symbol id="i-wechat" viewBox="0 0 24 24"><circle cx="9.2" cy="9" r="5.6"/><path d="M14.6 13.9c2.9 0 5.2 1.9 5.2 4.3 0 1.3-.7 2.4-1.9 3.2l.5 1.6-1.9-1c-.6.2-1.2.3-1.9.3-2.9 0-5.2-1.9-5.2-4.3"/></symbol>
+  <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9.6 3.6 7.4 20.4M16.6 3.6 14.4 20.4M4 8.6h16M3.6 15.4h16"/></symbol>
+  <symbol id="i-discord" viewBox="0 0 24 24"><path d="M7.6 6.4A13 13 0 0 1 12 5.6a13 13 0 0 1 4.4.8c2.2 3.2 2.8 6.6 2.6 10.2a13.6 13.6 0 0 1-4 2c-.3-.5-.7-1.1-.9-1.7.5-.2 1-.5 1.5-.9-3 1.4-6.2 1.4-9.2 0 .5.4 1 .7 1.5.9-.2.6-.6 1.2-.9 1.7a13.6 13.6 0 0 1-4-2c-.2-3.6.4-7 2.6-10.2z"/><circle cx="9.4" cy="12.4" r="1.2" fill="#fff" stroke="none"/><circle cx="14.6" cy="12.4" r="1.2" fill="#fff" stroke="none"/></symbol>
+  <symbol id="i-ding" viewBox="0 0 24 24"><path d="M12 3.5v10"/><path d="M8.5 6.8h7"/><path d="M12 13.5c0 3.4-2.4 6-6 6.5"/><path d="M12 13.5c0 3.4 2.4 6 6 6.5"/></symbol>
+  <symbol id="i-feishu" viewBox="0 0 24 24"><path d="M4 15.5 10.5 4l3 4.2L20 8.5l-9 11z"/><path d="M10.5 15.8h5.2"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5.6" width="18" height="12.8" rx="2.4"/><path d="m3.7 7.2 8.3 5.8 8.3-5.8"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.8 4 3.6 10.6l6.6 2.4L20.8 4z"/><path d="M20.8 4 13 20.4l-2.8-7.4"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6.4" width="12.4" height="11.2" rx="2.6"/><path d="m15.4 11 5.6-3.4v8.8L15.4 13z"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.2"/><path d="M8 9.4h8M8 13h8M8 16.6h4.6"/></symbol>
+  <symbol id="i-figma" viewBox="0 0 24 24"><rect x="3.8" y="2.8" width="7.7" height="7.7" rx="3.85"/><rect x="3.8" y="12.4" width="7.7" height="7.7" rx="3.85"/><rect x="12.5" y="2.8" width="7.7" height="7.7" rx="3.85"/><circle cx="16.35" cy="16.25" r="3.85"/></symbol>
+  <symbol id="i-r" viewBox="0 0 24 24"><text x="12" y="17.8" text-anchor="middle" font-size="16" font-weight="700" font-family="Segoe UI,sans-serif" fill="#fff">R</text></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-hex" viewBox="0 0 24 24"><path d="M12 3.2 19.4 7.6v8.8L12 20.8 4.6 16.4V7.6z"/><path d="M12 8.2 15.6 10.3v4.2L12 16.6 8.4 14.5v-4.2z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><path d="M12 3.6a4.2 4.2 0 0 0-2.6 7.5A4.2 4.2 0 0 0 7 18.8a4.2 4.2 0 0 0 5 1.6 4.2 4.2 0 0 0 5-1.6 4.2 4.2 0 0 0-2.4-7.7A4.2 4.2 0 0 0 12 3.6z"/></symbol>
+  <symbol id="i-arc" viewBox="0 0 24 24"><path d="M3.6 17.4a8.6 8.6 0 0 1 16.8 0"/><path d="M7.8 17.4a4.4 4.4 0 0 1 8.4 0"/><path d="M12 17.4v-2"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3.2h7.2L18 8v12.8H6z"/><path d="M13.2 3.2V8H18"/><path d="M8.6 12.4h6.4M8.6 15.8h6.4"/></symbol>
+  <symbol id="i-sheet" viewBox="0 0 24 24"><rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2"/><path d="M3.4 9.4h17.2M9.6 9.4v10M15 9.4v10"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8"/><path d="M12 3.6c2.4 2.2 3.6 5.2 3.6 8.4s-1.2 6.2-3.6 8.4c-2.4-2.2-3.6-5.2-3.6-8.4S9.6 5.8 12 3.6z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.6 12.6 9.4 17.4 19.4 6.6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="M15.5 15.5 20 20"/></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13.4" r="7.4"/><path d="M12 9.8v3.6l2.4 1.6"/><path d="M9.4 2.8h5.2"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><rect x="7" y="4.4" width="10" height="15.6" rx="2.2"/><path d="M9.8 4.4V3.2h4.4v1.2"/><path d="M9.8 9.6h4.4M9.8 13h4.4M9.8 16.4h2.6"/></symbol>
+  <symbol id="i-caret" viewBox="0 0 24 24"><path d="M9 5.5 16 12l-7 6.5"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3.4 3.6 7.8 12 12.2l8.4-4.4z"/><path d="m3.6 12.6 8.4 4.4 8.4-4.4"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 6.6A2.6 2.6 0 0 1 6.6 4h10.8A2.6 2.6 0 0 1 20 6.6v7.2a2.6 2.6 0 0 1-2.6 2.6H9.4L4 20z"/></symbol>
+  <symbol id="i-n" viewBox="0 0 24 24"><text x="12" y="17.4" text-anchor="middle" font-size="15" font-weight="700" font-family="Segoe UI,sans-serif" fill="#fff">N</text></symbol>
+  <symbol id="i-w" viewBox="0 0 24 24"><text x="12" y="17.4" text-anchor="middle" font-size="14" font-weight="700" font-family="Segoe UI,sans-serif" fill="#fff">W</text></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><text x="12" y="17.4" text-anchor="middle" font-size="14" font-weight="700" font-family="Segoe UI,sans-serif" fill="#fff">X</text></symbol>
+</defs></svg>
+
+<div class="stage">
+<div class="board">
+
+  <!-- ===== 顶栏 ===== -->
+  <header class="bar">
+    <div class="search">
+      <svg class="ico"><use href="#i-search"/></svg>
+      <div class="inp" id="inp" contenteditable="true" spellcheck="false"></div>
+    </div>
+
+    <div class="clock">
+      <b>14:42</b>
+      <span>12 月 17 日 周四</span>
+    </div>
+
+    <div class="timer" id="timer">
+      <svg><use href="#i-timer"/></svg>
+      <b id="cdText">03:18</b>
+      <span class="pp" id="pp"><i></i><i></i></span>
+    </div>
+  </header>
+
+  <!-- ===== 主体 ===== -->
+  <div class="content">
+
+    <div class="left">
+      <!-- 01 -->
+      <section class="group">
+        <div class="g-head">
+          <span class="no">01</span><span class="sl">//</span><b>开发工具</b>
+          <span class="ic"><svg><use href="#i-code"/></svg></span>
+        </div>
+        <div class="g-grid">
+          <div class="app"><div class="sq" style="--c1:#28A0DA;--c2:#0F7AB8"><svg><use href="#i-code"/></svg></div><span class="nm">VS Code</span></div>
+          <div class="app"><div class="sq" style="--c1:#E4643B;--c2:#B8412A"><svg><use href="#i-r"/></svg></div><span class="nm">Rust</span></div>
+          <div class="app"><div class="sq" style="--c1:#3A3A3A;--c2:#1D1D1D"><svg><use href="#i-term"/></svg></div><span class="nm">Terminal</span></div>
+          <div class="app"><div class="sq" style="--c1:#22A98E;--c2:#137A66"><svg><use href="#i-branch"/></svg></div><span class="nm">GitKraken</span></div>
+          <div class="app"><div class="sq" style="--c1:#3A3A3A;--c2:#171717"><svg><use href="#i-github"/></svg></div><span class="nm">GitHub</span></div>
+          <div class="app"><div class="sq" style="--c1:#3B87E8;--c2:#1A5FC4"><svg><use href="#i-docker"/></svg></div><span class="nm">Docker</span></div>
+          <div class="app"><div class="sq" style="--c1:#6B5136;--c2:#3E2E1E"><svg><use href="#i-db"/></svg></div><span class="nm">DBeaver</span></div>
+          <div class="app"><div class="sq" style="--c1:#4A4A4A;--c2:#161616"><svg><use href="#i-cursor"/></svg></div><span class="nm">Cursor</span></div>
+        </div>
+      </section>
+
+      <!-- 02 -->
+      <section class="group">
+        <div class="g-head">
+          <span class="no">02</span><span class="sl">//</span><b>日常沟通</b>
+          <span class="ic"><svg><use href="#i-chat"/></svg></span>
+        </div>
+        <div class="g-grid">
+          <div class="app"><div class="sq" style="--c1:#2BC46A;--c2:#12964B"><svg><use href="#i-wechat"/></svg></div><span class="nm">微信</span><span class="dot"></span></div>
+          <div class="app"><div class="sq" style="--c1:#7B4FA8;--c2:#4A154B"><svg><use href="#i-hash"/></svg></div><span class="nm">Slack</span></div>
+          <div class="app"><div class="sq" style="--c1:#6C7BF0;--c2:#4752C4"><svg><use href="#i-discord"/></svg></div><span class="nm">Discord</span></div>
+          <div class="app"><div class="sq" style="--c1:#33A6F5;--c2:#0B7ED0"><svg><use href="#i-ding"/></svg></div><span class="nm">钉钉</span></div>
+          <div class="app"><div class="sq" style="--c1:#5B8CFF;--c2:#2E5BD8"><svg><use href="#i-feishu"/></svg></div><span class="nm">飞书</span></div>
+          <div class="app"><div class="sq" style="--c1:#38A8EA;--c2:#0B62A8"><svg><use href="#i-mail"/></svg></div><span class="nm">Outlook</span></div>
+          <div class="app"><div class="sq" style="--c1:#4FC3F7;--c2:#1E8FCB"><svg><use href="#i-send"/></svg></div><span class="nm">Telegram</span></div>
+          <div class="app"><div class="sq" style="--c1:#4FA8FF;--c2:#1B65E0"><svg><use href="#i-video"/></svg></div><span class="nm">Zoom</span></div>
+        </div>
+      </section>
+
+      <!-- 03 -->
+      <section class="group">
+        <div class="g-head">
+          <span class="no">03</span><span class="sl">//</span><b>效率办公</b>
+          <span class="ic"><svg><use href="#i-layers"/></svg></span>
+        </div>
+        <div class="g-grid">
+          <div class="app"><div class="sq" style="--c1:#3D3D3D;--c2:#111"><svg><use href="#i-n"/></svg></div><span class="nm">Notion</span></div>
+          <div class="app"><div class="sq" style="--c1:#8E6BE8;--c2:#5B3FA8"><svg><use href="#i-hex"/></svg></div><span class="nm">Obsidian</span></div>
+          <div class="app"><div class="sq" style="--c1:#FF7A5C;--c2:#E03C2A"><svg><use href="#i-figma"/></svg></div><span class="nm">Figma</span></div>
+          <div class="app"><div class="sq" style="--c1:#FF8A4C;--c2:#E8541E"><svg><use href="#i-arc"/></svg></div><span class="nm">Arc</span></div>
+          <div class="app"><div class="sq" style="--c1:#4A7BC8;--c2:#2B579A"><svg><use href="#i-w"/></svg></div><span class="nm">Word</span></div>
+          <div class="app"><div class="sq" style="--c1:#3EA96B;--c2:#1B7A45"><svg><use href="#i-x"/></svg></div><span class="nm">Excel</span></div>
+          <div class="app"><div class="sq" style="--c1:#3FB8E8;--c2:#0B84C4"><svg><use href="#i-globe"/></svg></div><span class="nm">Edge</span></div>
+          <div class="app"><div class="sq" style="--c1:#F2604F;--c2:#C93A2A"><svg><use href="#i-check"/></svg></div><span class="nm">Todoist</span></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ===== 右栏 ===== -->
+    <div class="right">
+
+      <!-- 04 倒计时 -->
+      <div class="card" style="flex:none;height:152px">
+        <div class="g-head" style="margin-bottom:6px">
+          <span class="no">04</span><span class="sl">//</span><b>日常倒计时与纪念日</b>
+        </div>
+        <div class="cd">
+          <span class="lbl">距离下班还有</span>
+          <div class="big">03:18<em>小时</em></div>
+          <div class="pbar"><i></i></div>
+          <div class="chips">
+            <div class="chip"><span class="em">❤</span><span>纪念日</span><b>820</b><span>天</span></div>
+            <div class="chip"><span class="em">🎂</span><span>生日还有</span><b>18</b><span>天</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 05 日历 -->
+      <div class="card" style="flex:none;height:132px">
+        <div class="g-head" style="margin-bottom:8px">
+          <span class="no">05</span><span class="sl">//</span><b>日历视图</b>
+        </div>
+        <div class="week">
+          <div class="day"><span class="dn">14</span><span class="dw">周一</span><span class="ev"><i></i><i></i></span></div>
+          <div class="day"><span class="dn">15</span><span class="dw">周二</span><span class="ev"><i></i></span></div>
+          <div class="day"><span class="dn">16</span><span class="dw">周三</span><span class="ev"><i></i></span></div>
+          <div class="day on"><span class="dn">17</span><span class="dw">周四</span><span class="ev"><i></i><i></i><i></i></span></div>
+          <div class="day"><span class="dn">18</span><span class="dw">周五</span><span class="ev"><i></i></span></div>
+          <div class="day"><span class="dn">19</span><span class="dw">周六</span><span class="ev"></span></div>
+          <div class="day"><span class="dn">20</span><span class="dw">周日</span><span class="ev"><i></i></span></div>
+        </div>
+      </div>
+
+      <!-- 06 待办 -->
+      <div class="card" style="flex:1">
+        <div class="g-head" style="margin-bottom:10px">
+          <span class="no">06</span><span class="sl">//</span><b>待办事项</b>
+          <span class="n" style="margin-left:auto;font-size:10.5px;color:#A6A29A">2 / 5</span>
+        </div>
+
+        <div class="td-head"><b>今日必做</b></div>
+        <div class="todo"><span class="cb on"></span><span class="ti done">编写 Rust 键盘钩子模块</span></div>
+        <div class="todo"><span class="cb"></span><span class="ti">联调 SQLite 本地缓存</span><span class="tm">今天</span></div>
+        <div class="todo"><span class="cb"></span><span class="ti">优化 GPU 托盘图标读取</span></div>
+
+        <div class="sep"></div>
+
+        <div class="td-head"><b>工作推进</b></div>
+        <div class="todo"><span class="cb on"></span><span class="ti done">设计 Bento Grid 面板布局</span></div>
+        <div class="todo"><span class="cb"></span><span class="ti">测试 Windows 底层按键拦截</span><span class="tm">明天</span></div>
+
+        <div class="addtd"><svg><use href="#i-plus"/></svg><span>添加待办</span></div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ===== 底部托盘条 ===== -->
+  <footer class="dock">
+    <span class="cap">
+      <span>后台隐藏进程</span>
+      <svg><use href="#i-caret"/></svg>
+    </span>
+    <span class="line"></span>
+
+    <div class="tray">
+      <div class="t" title="微信 · 正在运行" style="--c1:#2BC46A;--c2:#12964B">
+        <svg><use href="#i-wechat"/></svg><span class="bdg">3</span>
+      </div>
+      <div class="t" title="Slack" style="--c1:#7B4FA8;--c2:#4A154B"><svg><use href="#i-hash"/></svg></div>
+      <div class="t" title="Discord" style="--c1:#6C7BF0;--c2:#4752C4"><svg><use href="#i-discord"/></svg></div>
+      <div class="t" title="飞书" style="--c1:#5B8CFF;--c2:#2E5BD8"><svg><use href="#i-feishu"/></svg></div>
+      <div class="t" title="Docker" style="--c1:#3B87E8;--c2:#1A5FC4"><svg><use href="#i-docker"/></svg></div>
+      <div class="t" title="网盘" style="--c1:#4B8FE8;--c2:#2166C4"><svg><use href="#i-globe"/></svg></div>
+      <div class="t" title="Everything" style="--c1:#E8A33B;--c2:#C07715"><svg><use href="#i-search"/></svg></div>
+      <div class="more" title="展开全部 16 个">＋</div>
+    </div>
+
+    <span class="sp"></span>
+
+    <div class="act" title="剪贴板"><svg><use href="#i-clip"/></svg></div>
+    <div class="act" title="设置"><svg><use href="#i-gear"/></svg></div>
+  </footer>
+
+</div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+(function(){
+  var qs = new URLSearchParams(location.search);
+  var toastEl = document.getElementById('toast'), tt;
+  function toast(m){
+    toastEl.textContent = m; toastEl.classList.add('on');
+    clearTimeout(tt); tt = setTimeout(function(){ toastEl.classList.remove('on'); }, 1600);
+  }
+
+  // 输入过滤：命中高亮，未命中淡出
+  var inp = document.getElementById('inp');
+  var apps = Array.prototype.slice.call(document.querySelectorAll('.content .app'));
+  function filter(){
+    var q = inp.textContent.trim().toLowerCase();
+    apps.forEach(function(a){
+      var n = a.querySelector('.nm').textContent.toLowerCase();
+      a.classList.toggle('dim', q.length > 0 && n.indexOf(q) < 0);
+    });
+  }
+  inp.addEventListener('input', filter);
+  inp.addEventListener('keydown', function(e){
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      var q = inp.textContent.trim();
+      if (q) toast('已在默认浏览器搜索：' + q);
+    }
+  });
+
+  // 点图标
+  apps.forEach(function(a){
+    a.addEventListener('click', function(){
+      var n = a.querySelector('.nm').textContent;
+      toast('打开 ' + n);
+    });
+  });
+
+  // 底部托盘
+  document.querySelectorAll('.tray .t').forEach(function(t){
+    t.addEventListener('click', function(){ toast(t.getAttribute('title').split(' · ')[0] + ' · 已激活窗口'); });
+  });
+
+  // 倒计时暂停
+  var running = true, secs = 3 * 3600 + 18 * 60;
+  var cdText = document.getElementById('cdText'), pp = document.getElementById('pp');
+  document.getElementById('timer').addEventListener('click', function(){
+    running = !running;
+    pp.innerHTML = running ? '<i></i><i></i>' : '<i style="clip-path:polygon(0 0,100% 50%,0 100%)"></i>';
+  });
+  function fmt(s){
+    var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+  setInterval(function(){ if (running) { secs = Math.max(0, secs - 1); cdText.textContent = fmt(secs); } }, 1000);
+
+  // 待办
+  document.querySelectorAll('.todo').forEach(function(t){
+    t.addEventListener('click', function(){
+      var cb = t.querySelector('.cb'), ti = t.querySelector('.ti');
+      cb.classList.toggle('on'); ti.classList.toggle('done');
+    });
+  });
+
+  // 日历选中
+  document.querySelectorAll('.day').forEach(function(d){
+    d.addEventListener('click', function(){
+      document.querySelectorAll('.day').forEach(function(x){ x.classList.remove('on'); });
+      d.classList.add('on');
+    });
+  });
+
+  // 缩放适配
+  function fit(){
+    var s = Math.min((innerWidth - 40) / 1360, (innerHeight - 40) / 760, 1);
+    document.documentElement.style.setProperty('--s', s);
+  }
+  if (qs.get('fit') !== '0') { fit(); addEventListener('resize', fit); }
+})();
+</script>
+</body>
+</html>
