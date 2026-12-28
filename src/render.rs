@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1SolidColorBrush, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
     D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_RENDER_TARGET_PROPERTIES,     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
@@ -32,12 +32,16 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
+use crate::apps::section_rank;
 use crate::layout::{
-    compute_panel_layout, compute_topbar_layout, RectF, PANEL_H, PANEL_W, TOPBAR_H, TOPBAR_W,
+    compute_panel_layout, compute_topbar_layout, PanelLayout, RectF, PANEL_H, PANEL_W, TOPBAR_H,
+    TOPBAR_W,
 };
 use crate::model::{
-    ActiveInput, AppEntry, AppState, GroupIconKind, HitTarget, IconGlyph, RightTab,
+    ActiveInput, AllAppFilter, AppEntry, AppState, GroupIconKind, HitTarget, IconGlyph,
+    LocaleKind, RightTab, ThemeKind,
 };
+use crate::tray::IconRgba;
 
 fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -75,6 +79,7 @@ struct TextFormats {
     f12: IDWriteTextFormat,
     f12_semi: IDWriteTextFormat,
     f12_semi_center: IDWriteTextFormat,
+    f12_mono: IDWriteTextFormat,
     f13_semi: IDWriteTextFormat,
     f14: IDWriteTextFormat,
     f14_semi_center: IDWriteTextFormat,
@@ -104,6 +109,24 @@ impl TextFormats {
             )?;
             fmt.SetTextAlignment(align)?;
             fmt.SetParagraphAlignment(valign)?;
+            fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            Ok(fmt)
+        };
+
+        let make_mono = |size: f32| -> windows::core::Result<IDWriteTextFormat> {
+            let font_name = wide("Cascadia Mono");
+            let locale = wide("en-US");
+            let fmt = dw.CreateTextFormat(
+                PCWSTR(font_name.as_ptr()),
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                PCWSTR(locale.as_ptr()),
+            )?;
+            fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             Ok(fmt)
         };
@@ -145,6 +168,7 @@ impl TextFormats {
                 DWRITE_TEXT_ALIGNMENT_CENTER,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
+            f12_mono: make_mono(11.5)?,
             f13_semi: make(
                 13.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -188,6 +212,234 @@ impl TextFormats {
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
         })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ColorAlpha {
+    hex: u32,
+    alpha: f32,
+}
+
+impl ColorAlpha {
+    const fn new(hex: u32, alpha: f32) -> Self {
+        Self { hex, alpha }
+    }
+}
+
+struct PanelPalette {
+    panel_bg: ColorAlpha,
+    panel_border: ColorAlpha,
+    border_width: f32,
+    card_bg: ColorAlpha,
+    card_border: ColorAlpha,
+    card_radius: f32,
+    text_primary: ColorAlpha,
+    text_secondary: ColorAlpha,
+    text_muted: ColorAlpha,
+    icon_muted: ColorAlpha,
+    pill_bg: ColorAlpha,
+    pill_hover_bg: ColorAlpha,
+    pill_border: ColorAlpha,
+    pill_text: ColorAlpha,
+    input_bg: ColorAlpha,
+    input_hover_bg: ColorAlpha,
+    input_focus_bg: ColorAlpha,
+    input_border: ColorAlpha,
+    input_focus_border: ColorAlpha,
+    accent: ColorAlpha,
+    progress_track: ColorAlpha,
+    progress_tick: ColorAlpha,
+    progress_from: ColorAlpha,
+    progress_to: ColorAlpha,
+    milestone_bg: ColorAlpha,
+    milestone_border: ColorAlpha,
+    milestone_heart: ColorAlpha,
+    milestone_star: ColorAlpha,
+    day_hover_bg: ColorAlpha,
+    day_selected_bg: ColorAlpha,
+    day_selected_border: ColorAlpha,
+    day_today_accent: ColorAlpha,
+    todo_hover_bg: ColorAlpha,
+    checkbox_checked_bg: ColorAlpha,
+    checkbox_border: ColorAlpha,
+    divider: ColorAlpha,
+    tray_bg: ColorAlpha,
+    tray_hover_bg: ColorAlpha,
+    tray_border: ColorAlpha,
+    tray_hover_border: ColorAlpha,
+    tray_indicator: ColorAlpha,
+    power_icon: ColorAlpha,
+    tooltip_bg: ColorAlpha,
+    tooltip_border: ColorAlpha,
+    tooltip_text: ColorAlpha,
+    toast_bg: ColorAlpha,
+    toast_border: ColorAlpha,
+    toast_text: ColorAlpha,
+    bauhaus_index: bool,
+    bauhaus_index_color: ColorAlpha,
+}
+
+impl PanelPalette {
+    fn for_theme(theme: ThemeKind) -> Self {
+        match theme {
+            ThemeKind::Dark => Self {
+                panel_bg: ColorAlpha::new(0x131A26, 0.72),
+                panel_border: ColorAlpha::new(0xFFFFFF, 0.14),
+                border_width: 1.0,
+                card_bg: ColorAlpha::new(0xFFFFFF, 0.055),
+                card_border: ColorAlpha::new(0xFFFFFF, 0.095),
+                card_radius: 12.0,
+                text_primary: ColorAlpha::new(0xF4F7FC, 0.98),
+                text_secondary: ColorAlpha::new(0xA9B4C6, 0.88),
+                text_muted: ColorAlpha::new(0x8E9AAE, 0.78),
+                icon_muted: ColorAlpha::new(0xA8B8CE, 0.92),
+                pill_bg: ColorAlpha::new(0xFFFFFF, 0.06),
+                pill_hover_bg: ColorAlpha::new(0xFFFFFF, 0.14),
+                pill_border: ColorAlpha::new(0xFFFFFF, 0.11),
+                pill_text: ColorAlpha::new(0xC6D1E2, 0.95),
+                input_bg: ColorAlpha::new(0xFFFFFF, 0.04),
+                input_hover_bg: ColorAlpha::new(0xFFFFFF, 0.06),
+                input_focus_bg: ColorAlpha::new(0xFFFFFF, 0.08),
+                input_border: ColorAlpha::new(0xFFFFFF, 0.10),
+                input_focus_border: ColorAlpha::new(0x5B9DFF, 0.55),
+                accent: ColorAlpha::new(0x4F9CF9, 0.95),
+                progress_track: ColorAlpha::new(0xFFFFFF, 0.10),
+                progress_tick: ColorAlpha::new(0xFFFFFF, 0.18),
+                progress_from: ColorAlpha::new(0x2D88FF, 0.95),
+                progress_to: ColorAlpha::new(0x22D59B, 0.95),
+                milestone_bg: ColorAlpha::new(0xFFFFFF, 0.06),
+                milestone_border: ColorAlpha::new(0xFFFFFF, 0.10),
+                milestone_heart: ColorAlpha::new(0xFF6B6B, 0.95),
+                milestone_star: ColorAlpha::new(0xF7B731, 0.95),
+                day_hover_bg: ColorAlpha::new(0xFFFFFF, 0.08),
+                day_selected_bg: ColorAlpha::new(0x2F7CF6, 0.34),
+                day_selected_border: ColorAlpha::new(0x5AA0FF, 0.90),
+                day_today_accent: ColorAlpha::new(0x5BA0FF, 0.95),
+                todo_hover_bg: ColorAlpha::new(0xFFFFFF, 0.06),
+                checkbox_checked_bg: ColorAlpha::new(0x52647F, 0.85),
+                checkbox_border: ColorAlpha::new(0x7E8CA3, 0.72),
+                divider: ColorAlpha::new(0xFFFFFF, 0.10),
+                tray_bg: ColorAlpha::new(0xFFFFFF, 0.06),
+                tray_hover_bg: ColorAlpha::new(0xFFFFFF, 0.14),
+                tray_border: ColorAlpha::new(0xFFFFFF, 0.09),
+                tray_hover_border: ColorAlpha::new(0xFFFFFF, 0.22),
+                tray_indicator: ColorAlpha::new(0x5AA0FF, 0.95),
+                power_icon: ColorAlpha::new(0xEB6B6B, 0.94),
+                tooltip_bg: ColorAlpha::new(0x0C121D, 1.0),
+                tooltip_border: ColorAlpha::new(0xFFFFFF, 0.22),
+                tooltip_text: ColorAlpha::new(0xEFF4FC, 1.0),
+                toast_bg: ColorAlpha::new(0x0E1420, 0.92),
+                toast_border: ColorAlpha::new(0x67A9FF, 0.50),
+                toast_text: ColorAlpha::new(0xF1F5FC, 0.98),
+                bauhaus_index: false,
+                bauhaus_index_color: ColorAlpha::new(0x52525B, 1.0),
+            },
+            ThemeKind::Light => Self {
+                panel_bg: ColorAlpha::new(0xEEF2F7, 0.94),
+                panel_border: ColorAlpha::new(0xDCE2EC, 1.0),
+                border_width: 1.0,
+                card_bg: ColorAlpha::new(0xFFFFFF, 0.98),
+                card_border: ColorAlpha::new(0xDCE2EC, 1.0),
+                card_radius: 14.0,
+                text_primary: ColorAlpha::new(0x181C24, 0.98),
+                text_secondary: ColorAlpha::new(0x525E70, 0.95),
+                text_muted: ColorAlpha::new(0x7A8699, 0.90),
+                icon_muted: ColorAlpha::new(0x525E70, 0.95),
+                pill_bg: ColorAlpha::new(0xF1F5F9, 1.0),
+                pill_hover_bg: ColorAlpha::new(0xE2E8F0, 1.0),
+                pill_border: ColorAlpha::new(0xDCE2EC, 1.0),
+                pill_text: ColorAlpha::new(0x334155, 0.95),
+                input_bg: ColorAlpha::new(0xE9EEF5, 1.0),
+                input_hover_bg: ColorAlpha::new(0xE2E8F0, 1.0),
+                input_focus_bg: ColorAlpha::new(0xFFFFFF, 1.0),
+                input_border: ColorAlpha::new(0xDCE2EC, 1.0),
+                input_focus_border: ColorAlpha::new(0x2B8AEF, 0.85),
+                accent: ColorAlpha::new(0x2B8AEF, 1.0),
+                progress_track: ColorAlpha::new(0xE2E8F0, 1.0),
+                progress_tick: ColorAlpha::new(0x94A3B8, 0.45),
+                progress_from: ColorAlpha::new(0x1D9BF0, 1.0),
+                progress_to: ColorAlpha::new(0x2DD4BF, 1.0),
+                milestone_bg: ColorAlpha::new(0xF8FAFC, 1.0),
+                milestone_border: ColorAlpha::new(0xDCE2EC, 1.0),
+                milestone_heart: ColorAlpha::new(0xF45446, 0.96),
+                milestone_star: ColorAlpha::new(0xD97706, 0.96),
+                day_hover_bg: ColorAlpha::new(0xE2E8F0, 0.85),
+                day_selected_bg: ColorAlpha::new(0x2B8AEF, 1.0),
+                day_selected_border: ColorAlpha::new(0x2B8AEF, 1.0),
+                day_today_accent: ColorAlpha::new(0x2B8AEF, 1.0),
+                todo_hover_bg: ColorAlpha::new(0xF1F5F9, 1.0),
+                checkbox_checked_bg: ColorAlpha::new(0x2B8AEF, 1.0),
+                checkbox_border: ColorAlpha::new(0x94A3B8, 0.90),
+                divider: ColorAlpha::new(0xCBD5E1, 0.90),
+                tray_bg: ColorAlpha::new(0x0F172A, 0.05),
+                tray_hover_bg: ColorAlpha::new(0x0F172A, 0.10),
+                tray_border: ColorAlpha::new(0xCBD5E1, 0.90),
+                tray_hover_border: ColorAlpha::new(0x94A3B8, 1.0),
+                tray_indicator: ColorAlpha::new(0x2B8AEF, 1.0),
+                power_icon: ColorAlpha::new(0xF45446, 1.0),
+                tooltip_bg: ColorAlpha::new(0xFFFFFF, 1.0),
+                tooltip_border: ColorAlpha::new(0xCBD5E1, 1.0),
+                tooltip_text: ColorAlpha::new(0x181C24, 1.0),
+                toast_bg: ColorAlpha::new(0xFFFFFF, 0.96),
+                toast_border: ColorAlpha::new(0x2B8AEF, 0.75),
+                toast_text: ColorAlpha::new(0x181C24, 1.0),
+                bauhaus_index: false,
+                bauhaus_index_color: ColorAlpha::new(0x52525B, 1.0),
+            },
+            ThemeKind::Bauhaus => Self {
+                panel_bg: ColorAlpha::new(0xF6F3EC, 1.0),
+                panel_border: ColorAlpha::new(0x18181B, 1.0),
+                border_width: 1.5,
+                card_bg: ColorAlpha::new(0xFFFFFF, 1.0),
+                card_border: ColorAlpha::new(0x18181B, 1.0),
+                card_radius: 14.0,
+                text_primary: ColorAlpha::new(0x18181B, 1.0),
+                text_secondary: ColorAlpha::new(0x3F3F46, 1.0),
+                text_muted: ColorAlpha::new(0x71717A, 1.0),
+                icon_muted: ColorAlpha::new(0x18181B, 1.0),
+                pill_bg: ColorAlpha::new(0xF6F3EC, 1.0),
+                pill_hover_bg: ColorAlpha::new(0xECE6DA, 1.0),
+                pill_border: ColorAlpha::new(0x18181B, 1.0),
+                pill_text: ColorAlpha::new(0x18181B, 1.0),
+                input_bg: ColorAlpha::new(0xFFFFFF, 1.0),
+                input_hover_bg: ColorAlpha::new(0xFBFAF6, 1.0),
+                input_focus_bg: ColorAlpha::new(0xFFFFFF, 1.0),
+                input_border: ColorAlpha::new(0x18181B, 1.0),
+                input_focus_border: ColorAlpha::new(0x1D56C8, 1.0),
+                accent: ColorAlpha::new(0x1D56C8, 1.0),
+                progress_track: ColorAlpha::new(0xECE6DA, 1.0),
+                progress_tick: ColorAlpha::new(0x18181B, 0.28),
+                progress_from: ColorAlpha::new(0x1D56C8, 1.0),
+                progress_to: ColorAlpha::new(0x1D56C8, 1.0),
+                milestone_bg: ColorAlpha::new(0xFAF6EE, 1.0),
+                milestone_border: ColorAlpha::new(0x18181B, 1.0),
+                milestone_heart: ColorAlpha::new(0xE03E2D, 1.0),
+                milestone_star: ColorAlpha::new(0x1D56C8, 1.0),
+                day_hover_bg: ColorAlpha::new(0xECE6DA, 1.0),
+                day_selected_bg: ColorAlpha::new(0xE03E2D, 1.0),
+                day_selected_border: ColorAlpha::new(0x18181B, 1.0),
+                day_today_accent: ColorAlpha::new(0xE03E2D, 1.0),
+                todo_hover_bg: ColorAlpha::new(0xECE6DA, 0.70),
+                checkbox_checked_bg: ColorAlpha::new(0x1D56C8, 1.0),
+                checkbox_border: ColorAlpha::new(0x18181B, 1.0),
+                divider: ColorAlpha::new(0x18181B, 0.85),
+                tray_bg: ColorAlpha::new(0xECE6DA, 1.0),
+                tray_hover_bg: ColorAlpha::new(0xE3DDD0, 1.0),
+                tray_border: ColorAlpha::new(0x18181B, 1.0),
+                tray_hover_border: ColorAlpha::new(0x18181B, 1.0),
+                tray_indicator: ColorAlpha::new(0x1D56C8, 1.0),
+                power_icon: ColorAlpha::new(0xE03E2D, 1.0),
+                tooltip_bg: ColorAlpha::new(0xF6F3EC, 1.0),
+                tooltip_border: ColorAlpha::new(0x18181B, 1.0),
+                tooltip_text: ColorAlpha::new(0x18181B, 1.0),
+                toast_bg: ColorAlpha::new(0xF6F3EC, 1.0),
+                toast_border: ColorAlpha::new(0x18181B, 1.0),
+                toast_text: ColorAlpha::new(0x18181B, 1.0),
+                bauhaus_index: true,
+                bauhaus_index_color: ColorAlpha::new(0x52525B, 1.0),
+            },
+        }
     }
 }
 
@@ -395,6 +647,32 @@ impl Renderer {
                 let l = compute_panel_layout(state);
                 let w = self.measure_text_width(&state.new_todo_text, &self.fmt.f12);
                 ((l.todo_input.left + 28.0 + w).min(l.todo_input.right - 8.0), l.todo_input.top + 6.0)
+            }
+            ActiveInput::GroupName => {
+                let l = compute_panel_layout(state);
+                let name = state.draft.as_ref().map(|d| d.name.as_str()).unwrap_or("");
+                let w = self.measure_text_width(name, &self.fmt.f12);
+                (
+                    (l.draft_name.left + 10.0 + w).min(l.draft_name.right - 4.0),
+                    l.draft_name.top + 6.0,
+                )
+            }
+            ActiveInput::PickerSearch => {
+                let l = compute_panel_layout(state);
+                let q = state
+                    .draft
+                    .as_ref()
+                    .map(|d| d.picker_query.as_str())
+                    .unwrap_or("");
+                let w = self.measure_text_width(q, &self.fmt.f12);
+                if let Some(p) = &l.picker {
+                    (
+                        (p.search.left + 10.0 + w).min(p.search.right - 4.0),
+                        p.search.top + 6.0,
+                    )
+                } else {
+                    (80.0, 30.0)
+                }
             }
             ActiveInput::None => (80.0, 30.0),
         }
@@ -867,58 +1145,86 @@ impl Renderer {
         }
         rt.SetDpi(dpi, dpi);
 
+        let pal = PanelPalette::for_theme(state.theme);
+        let is_en = state.locale == LocaleKind::En;
+
         rt.BeginDraw();
-        rt.Clear(Some(&rgba(0x131A26, 0.72)));
+        rt.Clear(Some(&rgba(pal.panel_bg.hex, pal.panel_bg.alpha)));
+
+        let panel_w = state.panel_width.max(PANEL_W);
 
         // 外框高光描边
-        if let Ok(border_b) = Self::solid(&rt, 0xFFFFFF, 0.14) {
+        if let Ok(border_b) = Self::solid(&rt, pal.panel_border.hex, pal.panel_border.alpha) {
             rt.DrawRoundedRectangle(
-                &rounded(RectF::new(0.5, 0.5, PANEL_W - 1.0, PANEL_H - 1.0), 14.0),
+                &rounded(RectF::new(0.5, 0.5, panel_w - 1.0, PANEL_H - 1.0), 14.0),
                 &border_b.cast::<ID2D1Brush>().unwrap(),
-                1.0,
+                pal.border_width,
                 None,
             );
         }
 
         let l = compute_panel_layout(state);
 
+        // 当主面板 WebView2 已就绪时，内容区（左侧组件启动器、左右停靠大窗口与中间应用区）全部由 WebView2 接管，
+        // 仅保留底部状态栏（用户名、托盘最小化列表、设置/锁屏/电源）的 D2D 绘制。
+        if !crate::pinned_webview::is_ready() {
         // ===== 1. 左侧：倒计时与纪念日 =====
-        self.draw_glass_card(&rt, l.countdown_card, 12.0);
-        // 图标与标题
-        self.draw_clock_icon(&rt, l.countdown_card.left + 19.0, l.countdown_card.top + 20.0);
-        if let Ok(tb) = Self::solid(&rt, 0xE8EEF8, 0.96) {
-            Self::draw_text(
+        self.draw_themed_card(&rt, l.countdown_card, &pal);
+        self.draw_clock_icon(
+            &rt,
+            l.countdown_card.left + 19.0,
+            l.countdown_card.top + 20.0,
+            pal.icon_muted.hex,
+            pal.icon_muted.alpha,
+        );
+        let mut cd_title_x = l.countdown_card.left + 32.0;
+        if pal.bauhaus_index {
+            if let Ok(idx_b) = Self::solid(&rt, pal.bauhaus_index_color.hex, pal.bauhaus_index_color.alpha) {
+                let idx_w = self.draw_text_layout_ellipsis(
+                    &rt,
+                    "01 //",
+                    RectF::new(cd_title_x, l.countdown_card.top + 10.0, 44.0, 20.0),
+                    &self.fmt.f12_mono,
+                    &idx_b.cast::<ID2D1Brush>().unwrap(),
+                );
+                cd_title_x += idx_w + 5.0;
+            }
+        }
+        if let Ok(tb) = Self::solid(&rt, pal.text_primary.hex, pal.text_primary.alpha) {
+            let max_w = (l.countdown_manage_btn.left - cd_title_x - 6.0).max(40.0);
+            let title = if is_en { "Countdown & Milestones" } else { "倒计时 与 纪念日" };
+            self.draw_text_layout_ellipsis(
                 &rt,
-                "倒计时 与 纪念日",
-                RectF::new(l.countdown_card.left + 32.0, l.countdown_card.top + 10.0, 140.0, 20.0),
+                title,
+                RectF::new(cd_title_x, l.countdown_card.top + 10.0, max_w, 20.0),
                 &self.fmt.f12_semi,
                 &tb.cast::<ID2D1Brush>().unwrap(),
             );
         }
-        // 管理 & + 按钮
-        self.draw_pill_button(
+        self.draw_themed_pill_button(
             &rt,
             l.countdown_manage_btn,
-            "管理",
+            if is_en { "Manage" } else { "管理" },
             state.hover_panel == Some(HitTarget::CountdownManage),
+            &pal,
         );
-        self.draw_pill_button(
+        self.draw_themed_pill_button(
             &rt,
             l.countdown_add_btn,
             "+",
             state.hover_panel == Some(HitTarget::CountdownAdd),
+            &pal,
         );
-        // 距离下班 & 倒计时大字
-        if let Ok(sub_b) = Self::solid(&rt, 0x9CA9BE, 0.88) {
+        if let Ok(sub_b) = Self::solid(&rt, pal.text_secondary.hex, pal.text_secondary.alpha) {
             Self::draw_text(
                 &rt,
-                "距离下班",
-                RectF::new(l.countdown_card.left + 14.0, l.countdown_card.top + 48.0, 90.0, 22.0),
+                if is_en { "Until EOD" } else { "距离下班" },
+                RectF::new(l.countdown_card.left + 14.0, l.countdown_card.top + 48.0, 110.0, 22.0),
                 &self.fmt.f12,
                 &sub_b.cast::<ID2D1Brush>().unwrap(),
             );
         }
-        if let Ok(big_b) = Self::solid(&rt, 0xF4F7FC, 0.98) {
+        if let Ok(big_b) = Self::solid(&rt, pal.text_primary.hex, pal.text_primary.alpha) {
             Self::draw_text(
                 &rt,
                 &state.off_work_str,
@@ -927,8 +1233,8 @@ impl Renderer {
                 &big_b.cast::<ID2D1Brush>().unwrap(),
             );
         }
-        // 进度条轨道 + 蓝绿渐变填充
-        if let Ok(track_b) = Self::solid(&rt, 0xFFFFFF, 0.10) {
+        // 进度条轨道 + 渐变/纯色填充
+        if let Ok(track_b) = Self::solid(&rt, pal.progress_track.hex, pal.progress_track.alpha) {
             rt.FillRoundedRectangle(
                 &rounded(l.progress_bar, 3.0),
                 &track_b.cast::<ID2D1Brush>().unwrap(),
@@ -939,14 +1245,14 @@ impl Renderer {
         if let Ok(grad) = Self::linear_grad(
             &rt,
             fill_rect,
-            rgba(0x2D88FF, 0.95),
-            rgba(0x22D59B, 0.95),
+            rgba(pal.progress_from.hex, pal.progress_from.alpha),
+            rgba(pal.progress_to.hex, pal.progress_to.alpha),
             true,
         ) {
             rt.FillRoundedRectangle(&rounded(fill_rect, 3.0), &grad.cast::<ID2D1Brush>().unwrap());
         }
         // 刻度短线
-        if let Ok(tick_b) = Self::solid(&rt, 0xFFFFFF, 0.18) {
+        if let Ok(tick_b) = Self::solid(&rt, pal.progress_tick.hex, pal.progress_tick.alpha) {
             let brush: ID2D1Brush = tick_b.cast().unwrap();
             let count = 28;
             for i in 0..=count {
@@ -964,14 +1270,19 @@ impl Renderer {
         // 两个纪念日胶囊
         for (i, mr) in l.milestone_rects.iter().enumerate() {
             if let Some(ms) = state.milestones.get(i) {
-                if let Ok(mbg) = Self::solid(&rt, 0xFFFFFF, 0.06) {
+                if let Ok(mbg) = Self::solid(&rt, pal.milestone_bg.hex, pal.milestone_bg.alpha) {
                     rt.FillRoundedRectangle(&rounded(*mr, 13.0), &mbg.cast::<ID2D1Brush>().unwrap());
                 }
-                if let Ok(mbd) = Self::solid(&rt, 0xFFFFFF, 0.10) {
-                    rt.DrawRoundedRectangle(&rounded(*mr, 13.0), &mbd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
+                if let Ok(mbd) = Self::solid(&rt, pal.milestone_border.hex, pal.milestone_border.alpha) {
+                    rt.DrawRoundedRectangle(
+                        &rounded(*mr, 13.0),
+                        &mbd.cast::<ID2D1Brush>().unwrap(),
+                        pal.border_width,
+                        None,
+                    );
                 }
-                let icon_hex = if i == 0 { 0xFF6B6B } else { 0xF7B731 };
-                if let Ok(ic_b) = Self::solid(&rt, icon_hex, 0.95) {
+                let icon_col = if i == 0 { pal.milestone_heart } else { pal.milestone_star };
+                if let Ok(ic_b) = Self::solid(&rt, icon_col.hex, icon_col.alpha) {
                     Self::draw_text(
                         &rt,
                         &ms.icon,
@@ -980,7 +1291,7 @@ impl Renderer {
                         &ic_b.cast::<ID2D1Brush>().unwrap(),
                     );
                 }
-                if let Ok(mt_b) = Self::solid(&rt, 0xD2DCEB, 0.92) {
+                if let Ok(mt_b) = Self::solid(&rt, pal.text_secondary.hex, pal.text_secondary.alpha) {
                     Self::draw_text(
                         &rt,
                         &ms.text,
@@ -993,44 +1304,72 @@ impl Renderer {
         }
 
         // ===== 2. 左侧：日历视图 =====
-        self.draw_glass_card(&rt, l.calendar_card, 12.0);
-        self.draw_cal_icon(&rt, l.calendar_card.left + 15.0, l.calendar_card.top + 14.0);
-        if let Ok(tb) = Self::solid(&rt, 0xE8EEF8, 0.96) {
-            Self::draw_text(
+        self.draw_themed_card(&rt, l.calendar_card, &pal);
+        self.draw_cal_icon(
+            &rt,
+            l.calendar_card.left + 15.0,
+            l.calendar_card.top + 14.0,
+            pal.icon_muted.hex,
+            pal.icon_muted.alpha,
+        );
+        let mut cal_title_x = l.calendar_card.left + 32.0;
+        if pal.bauhaus_index {
+            if let Ok(idx_b) = Self::solid(&rt, pal.bauhaus_index_color.hex, pal.bauhaus_index_color.alpha) {
+                let idx_w = self.draw_text_layout_ellipsis(
+                    &rt,
+                    "02 //",
+                    RectF::new(cal_title_x, l.calendar_card.top + 10.0, 44.0, 20.0),
+                    &self.fmt.f12_mono,
+                    &idx_b.cast::<ID2D1Brush>().unwrap(),
+                );
+                cal_title_x += idx_w + 5.0;
+            }
+        }
+        if let Ok(tb) = Self::solid(&rt, pal.text_primary.hex, pal.text_primary.alpha) {
+            let max_w = (l.calendar_expand_btn.left - cal_title_x - 6.0).max(40.0);
+            self.draw_text_layout_ellipsis(
                 &rt,
-                "日历视图",
-                RectF::new(l.calendar_card.left + 32.0, l.calendar_card.top + 10.0, 100.0, 20.0),
+                if is_en { "Calendar" } else { "日历视图" },
+                RectF::new(cal_title_x, l.calendar_card.top + 10.0, max_w, 20.0),
                 &self.fmt.f12_semi,
                 &tb.cast::<ID2D1Brush>().unwrap(),
             );
         }
-        self.draw_pill_button(
+        self.draw_themed_pill_button(
             &rt,
             l.calendar_expand_btn,
-            "展开月历 ▾",
+            if is_en { "Month View ▾" } else { "展开月历 ▾" },
             state.hover_panel == Some(HitTarget::CalendarExpand),
+            &pal,
         );
         for (idx, cell_r) in l.day_cells.iter().enumerate() {
             if let Some(day) = state.week_days.get(idx) {
                 let selected = idx == state.selected_day_idx;
                 let hovered = state.hover_panel == Some(HitTarget::CalendarDay(idx));
-                if selected {
-                    if let Ok(sel_bg) = Self::solid(&rt, 0x2F7CF6, 0.34) {
+                let highlight_today = state.theme == ThemeKind::Bauhaus && day.is_today;
+                if selected || highlight_today {
+                    let bg_col = if highlight_today {
+                        pal.day_today_accent
+                    } else {
+                        pal.day_selected_bg
+                    };
+                    if let Ok(sel_bg) = Self::solid(&rt, bg_col.hex, bg_col.alpha) {
                         rt.FillRoundedRectangle(
                             &rounded(*cell_r, 8.0),
                             &sel_bg.cast::<ID2D1Brush>().unwrap(),
                         );
                     }
-                    if let Ok(sel_bd) = Self::solid(&rt, 0x5AA0FF, 0.9) {
+                    let bd_col = if selected { pal.day_selected_border } else { pal.card_border };
+                    if let Ok(sel_bd) = Self::solid(&rt, bd_col.hex, bd_col.alpha) {
                         rt.DrawRoundedRectangle(
                             &rounded(*cell_r, 8.0),
                             &sel_bd.cast::<ID2D1Brush>().unwrap(),
-                            1.2,
+                            pal.border_width,
                             None,
                         );
                     }
                 } else if hovered {
-                    if let Ok(hbg) = Self::solid(&rt, 0xFFFFFF, 0.08) {
+                    if let Ok(hbg) = Self::solid(&rt, pal.day_hover_bg.hex, pal.day_hover_bg.alpha) {
                         rt.FillRoundedRectangle(
                             &rounded(*cell_r, 8.0),
                             &hbg.cast::<ID2D1Brush>().unwrap(),
@@ -1038,8 +1377,15 @@ impl Renderer {
                     }
                 }
 
-                let num_col = if selected || day.is_today { 0xFFFFFF } else { 0xD6E0EE };
-                if let Ok(nb) = Self::solid(&rt, num_col, 0.96) {
+                let white_on_fill = selected || highlight_today;
+                let num_col = if white_on_fill {
+                    ColorAlpha::new(0xFFFFFF, 0.98)
+                } else if day.is_today {
+                    pal.day_today_accent
+                } else {
+                    pal.text_primary
+                };
+                if let Ok(nb) = Self::solid(&rt, num_col.hex, num_col.alpha) {
                     Self::draw_text(
                         &rt,
                         &format!("{}", day.day_num),
@@ -1048,19 +1394,27 @@ impl Renderer {
                         &nb.cast::<ID2D1Brush>().unwrap(),
                     );
                 }
-                let wk_col = if selected { 0xCBE2FF } else { 0x8F9DB4 };
-                if let Ok(wb) = Self::solid(&rt, wk_col, 0.92) {
+                let wk_col = if white_on_fill {
+                    ColorAlpha::new(0xFFFFFF, 0.88)
+                } else {
+                    pal.text_muted
+                };
+                if let Ok(wb) = Self::solid(&rt, wk_col.hex, wk_col.alpha) {
                     Self::draw_text(
                         &rt,
-                        day.week_label,
+                        if is_en { day.week_label_en } else { day.week_label },
                         RectF::new(cell_r.left, cell_r.top + 28.0, cell_r.width(), 16.0),
                         &self.fmt.f10_5,
                         &wb.cast::<ID2D1Brush>().unwrap(),
                     );
                 }
                 if day.is_today || day.has_event {
-                    let dot_col = if selected { 0xFFFFFF } else { 0x5BA0FF };
-                    if let Ok(db) = Self::solid(&rt, dot_col, 0.92) {
+                    let dot_col = if white_on_fill {
+                        ColorAlpha::new(0xFFFFFF, 0.95)
+                    } else {
+                        pal.day_today_accent
+                    };
+                    if let Ok(db) = Self::solid(&rt, dot_col.hex, dot_col.alpha) {
                         rt.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F {
@@ -1078,28 +1432,54 @@ impl Renderer {
         }
 
         // ===== 3. 左侧：待办事项 =====
-        self.draw_glass_card(&rt, l.todo_card, 12.0);
-        self.draw_todo_icon(&rt, l.todo_card.left + 14.0, l.todo_card.top + 14.0);
+        self.draw_themed_card(&rt, l.todo_card, &pal);
+        self.draw_todo_icon(
+            &rt,
+            l.todo_card.left + 14.0,
+            l.todo_card.top + 14.0,
+            pal.icon_muted.hex,
+            pal.icon_muted.alpha,
+        );
         let (done_cnt, total_cnt) = state.todo_counts();
-        if let Ok(tb) = Self::solid(&rt, 0xE8EEF8, 0.96) {
-            Self::draw_text(
+        let mut todo_title_x = l.todo_card.left + 32.0;
+        if pal.bauhaus_index {
+            if let Ok(idx_b) = Self::solid(&rt, pal.bauhaus_index_color.hex, pal.bauhaus_index_color.alpha) {
+                let idx_w = self.draw_text_layout_ellipsis(
+                    &rt,
+                    "03 //",
+                    RectF::new(todo_title_x, l.todo_card.top + 10.0, 44.0, 20.0),
+                    &self.fmt.f12_mono,
+                    &idx_b.cast::<ID2D1Brush>().unwrap(),
+                );
+                todo_title_x += idx_w + 5.0;
+            }
+        }
+        if let Ok(tb) = Self::solid(&rt, pal.text_primary.hex, pal.text_primary.alpha) {
+            let max_w = (l.todo_add_main_btn.left - todo_title_x - 6.0).max(40.0);
+            let title = if is_en {
+                format!("To-Do ({}/{})", done_cnt, total_cnt)
+            } else {
+                format!("待办事项 ({}/{})", done_cnt, total_cnt)
+            };
+            self.draw_text_layout_ellipsis(
                 &rt,
-                &format!("待办事项 ({}/{})", done_cnt, total_cnt),
-                RectF::new(l.todo_card.left + 32.0, l.todo_card.top + 10.0, 160.0, 20.0),
+                &title,
+                RectF::new(todo_title_x, l.todo_card.top + 10.0, max_w, 20.0),
                 &self.fmt.f12_semi,
                 &tb.cast::<ID2D1Brush>().unwrap(),
             );
         }
-        self.draw_pill_button(
+        self.draw_themed_pill_button(
             &rt,
             l.todo_add_main_btn,
             "+",
             state.hover_panel == Some(HitTarget::TodoAddMain),
+            &pal,
         );
 
         for tg in &l.todo_groups {
             if let Some(group) = state.todo_groups.get(tg.group_idx) {
-                if let Ok(gb) = Self::solid(&rt, 0xAEB9CC, 0.92) {
+                if let Ok(gb) = Self::solid(&rt, pal.text_secondary.hex, pal.text_secondary.alpha) {
                     Self::draw_text(
                         &rt,
                         &group.name,
@@ -1108,11 +1488,12 @@ impl Renderer {
                         &gb.cast::<ID2D1Brush>().unwrap(),
                     );
                 }
-                self.draw_pill_button(
+                self.draw_themed_pill_button(
                     &rt,
                     tg.add_btn,
                     "+",
                     state.hover_panel == Some(HitTarget::TodoAddGroup(tg.group_idx)),
+                    &pal,
                 );
             }
         }
@@ -1125,7 +1506,7 @@ impl Renderer {
             {
                 let hovered = state.hover_panel == Some(HitTarget::TodoItem(ti.group_idx, ti.item_idx));
                 if hovered {
-                    if let Ok(hbg) = Self::solid(&rt, 0xFFFFFF, 0.06) {
+                    if let Ok(hbg) = Self::solid(&rt, pal.todo_hover_bg.hex, pal.todo_hover_bg.alpha) {
                         rt.FillRoundedRectangle(
                             &rounded(ti.rect, 6.0),
                             &hbg.cast::<ID2D1Brush>().unwrap(),
@@ -1134,13 +1515,13 @@ impl Renderer {
                 }
                 // 复选框
                 if item.done {
-                    if let Ok(cb_bg) = Self::solid(&rt, 0x52647F, 0.85) {
+                    if let Ok(cb_bg) = Self::solid(&rt, pal.checkbox_checked_bg.hex, pal.checkbox_checked_bg.alpha) {
                         rt.FillRoundedRectangle(
                             &rounded(ti.checkbox, 3.5),
                             &cb_bg.cast::<ID2D1Brush>().unwrap(),
                         );
                     }
-                    if let Ok(chk) = Self::solid(&rt, 0xE8EEF8, 0.95) {
+                    if let Ok(chk) = Self::solid(&rt, 0xFFFFFF, 0.96) {
                         let b: ID2D1Brush = chk.cast().unwrap();
                         rt.DrawLine(
                             D2D_POINT_2F {
@@ -1169,7 +1550,7 @@ impl Renderer {
                             None,
                         );
                     }
-                } else if let Ok(cb_bd) = Self::solid(&rt, 0x7E8CA3, 0.72) {
+                } else if let Ok(cb_bd) = Self::solid(&rt, pal.checkbox_border.hex, pal.checkbox_border.alpha) {
                     rt.DrawRoundedRectangle(
                         &rounded(ti.checkbox, 3.5),
                         &cb_bd.cast::<ID2D1Brush>().unwrap(),
@@ -1185,8 +1566,8 @@ impl Renderer {
                     ti.rect.right - ti.checkbox.right - 12.0,
                     ti.rect.height(),
                 );
-                let txt_col = if item.done { 0x7D8B9E } else { 0xDCE5F2 };
-                if let Ok(tb) = Self::solid(&rt, txt_col, 0.95) {
+                let txt_col = if item.done { pal.text_muted } else { pal.text_primary };
+                if let Ok(tb) = Self::solid(&rt, txt_col.hex, txt_col.alpha) {
                     let drawn_w = self.draw_text_layout_ellipsis(
                         &rt,
                         &item.title,
@@ -1218,25 +1599,24 @@ impl Renderer {
         // 待办底部输入框
         let todo_focused = state.active_input == ActiveInput::NewTodo;
         let todo_hover = state.hover_panel == Some(HitTarget::TodoNewInput);
-        if let Ok(ibg) = Self::solid(
-            &rt,
-            0xFFFFFF,
-            if todo_focused {
-                0.08
-            } else if todo_hover {
-                0.06
-            } else {
-                0.04
-            },
-        ) {
+        let ibg_col = if todo_focused {
+            pal.input_focus_bg
+        } else if todo_hover {
+            pal.input_hover_bg
+        } else {
+            pal.input_bg
+        };
+        if let Ok(ibg) = Self::solid(&rt, ibg_col.hex, ibg_col.alpha) {
             rt.FillRoundedRectangle(&rounded(l.todo_input, 7.0), &ibg.cast::<ID2D1Brush>().unwrap());
         }
-        if let Ok(ibd) = Self::solid(
-            &rt,
-            if todo_focused { 0x5B9DFF } else { 0xFFFFFF },
-            if todo_focused { 0.5 } else { 0.10 },
-        ) {
-            rt.DrawRoundedRectangle(&rounded(l.todo_input, 7.0), &ibd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
+        let ibd_col = if todo_focused { pal.input_focus_border } else { pal.input_border };
+        if let Ok(ibd) = Self::solid(&rt, ibd_col.hex, ibd_col.alpha) {
+            rt.DrawRoundedRectangle(
+                &rounded(l.todo_input, 7.0),
+                &ibd.cast::<ID2D1Brush>().unwrap(),
+                pal.border_width,
+                None,
+            );
         }
         let todo_text_rect = RectF::new(
             l.todo_input.left + 10.0,
@@ -1245,16 +1625,20 @@ impl Renderer {
             l.todo_input.height(),
         );
         if state.new_todo_text.is_empty() {
-            if let Ok(ph) = Self::solid(&rt, 0x8F9DB4, 0.78) {
+            if let Ok(ph) = Self::solid(&rt, pal.text_muted.hex, pal.text_muted.alpha) {
                 Self::draw_text(
                     &rt,
-                    "+ 添加新待办... (Enter 键添加)",
+                    if is_en {
+                        "+ Add a task... (Press Enter)"
+                    } else {
+                        "+ 添加新待办... (Enter 键添加)"
+                    },
                     todo_text_rect,
                     &self.fmt.f11,
                     &ph.cast::<ID2D1Brush>().unwrap(),
                 );
             }
-        } else if let Ok(tb) = Self::solid(&rt, 0xEEF3FA, 0.96) {
+        } else if let Ok(tb) = Self::solid(&rt, pal.text_primary.hex, pal.text_primary.alpha) {
             Self::draw_text(
                 &rt,
                 &state.new_todo_text,
@@ -1266,7 +1650,7 @@ impl Renderer {
         if todo_focused && state.caret_visible {
             let tw = self.measure_text_width(&state.new_todo_text, &self.fmt.f12);
             let cx = (todo_text_rect.left + tw + 1.0).min(todo_text_rect.right - 2.0);
-            if let Ok(cb) = Self::solid(&rt, 0x67A9FF, 0.95) {
+            if let Ok(cb) = Self::solid(&rt, pal.accent.hex, pal.accent.alpha) {
                 rt.DrawLine(
                     D2D_POINT_2F {
                         x: cx,
@@ -1283,121 +1667,57 @@ impl Renderer {
             }
         }
 
-        // ===== 4. 右侧顶部 Tab 与工具按钮 =====
-        if let Ok(tc_bg) = Self::solid(&rt, 0xFFFFFF, 0.05) {
-            rt.FillRoundedRectangle(
-                &rounded(l.tab_container, 8.0),
-                &tc_bg.cast::<ID2D1Brush>().unwrap(),
+        // ===== 4. 右侧顶部 Tab 与工具按钮 + 右侧应用区 =====
+        if !(state.right_tab == RightTab::Pinned && crate::pinned_webview::is_ready()) {
+            if let Ok(tc_bg) = Self::solid(&rt, 0xFFFFFF, 0.05) {
+                rt.FillRoundedRectangle(
+                    &rounded(l.tab_container, 8.0),
+                    &tc_bg.cast::<ID2D1Brush>().unwrap(),
+                );
+            }
+            if let Ok(tc_bd) = Self::solid(&rt, 0xFFFFFF, 0.09) {
+                rt.DrawRoundedRectangle(
+                    &rounded(l.tab_container, 8.0),
+                    &tc_bd.cast::<ID2D1Brush>().unwrap(),
+                    1.0,
+                    None,
+                );
+            }
+            self.draw_tab_btn(
+                &rt,
+                l.tab_pinned,
+                "固定分区",
+                state.right_tab == RightTab::Pinned,
+                state.hover_panel == Some(HitTarget::TabPinned),
             );
-        }
-        if let Ok(tc_bd) = Self::solid(&rt, 0xFFFFFF, 0.09) {
-            rt.DrawRoundedRectangle(
-                &rounded(l.tab_container, 8.0),
-                &tc_bd.cast::<ID2D1Brush>().unwrap(),
-                1.0,
-                None,
+            self.draw_tab_btn(
+                &rt,
+                l.tab_all,
+                "全部应用",
+                state.right_tab == RightTab::AllApps,
+                state.hover_panel == Some(HitTarget::TabAllApps),
             );
+            if state.right_tab == RightTab::Pinned {
+                self.draw_pinned(&rt, state, &l);
+            } else {
+                self.draw_all_apps(&rt, state, &l);
+            }
         }
-        self.draw_tab_btn(
-            &rt,
-            l.tab_pinned,
-            "固定分区",
-            state.right_tab == RightTab::Pinned,
-            state.hover_panel == Some(HitTarget::TabPinned),
-        );
-        self.draw_tab_btn(
-            &rt,
-            l.tab_all,
-            "全部应用",
-            state.right_tab == RightTab::AllApps,
-            state.hover_panel == Some(HitTarget::TabAllApps),
-        );
-        self.draw_pill_button(
-            &rt,
-            l.new_group_btn,
-            "+ 新建分组",
-            state.hover_panel == Some(HitTarget::NewGroupBtn),
-        );
-        self.draw_icon_square_btn(
-            &rt,
-            l.group_settings_btn,
-            state.hover_panel == Some(HitTarget::GroupSettingsBtn),
-        );
-        self.draw_sliders_icon(
-            &rt,
-            (l.group_settings_btn.left + l.group_settings_btn.right) * 0.5,
-            (l.group_settings_btn.top + l.group_settings_btn.bottom) * 0.5,
-        );
-
-        // ===== 5. 右侧应用区 =====
-        if state.right_tab == RightTab::Pinned {
-            for ag in &l.pinned_groups {
-                if let Some(group) = state.app_groups.get(ag.group_idx) {
-                    self.draw_glass_card(&rt, ag.card, 12.0);
-                    self.draw_group_icon(
-                        &rt,
-                        group.icon_kind,
-                        ag.card.left + 18.0,
-                        ag.card.top + 20.0,
-                    );
-                    if let Ok(tb) = Self::solid(&rt, 0xE8EEF8, 0.96) {
-                        Self::draw_text(
-                            &rt,
-                            &format!("{} ({})", group.title, group.items.len()),
-                            RectF::new(ag.card.left + 32.0, ag.card.top + 10.0, ag.card.width() - 44.0, 20.0),
-                            &self.fmt.f13_semi,
-                            &tb.cast::<ID2D1Brush>().unwrap(),
-                        );
-                    }
-                    for (ii, hit_r, icon_r) in &ag.items {
-                        if let Some(entry) = group.items.get(*ii) {
-                            let hovered = state.hover_panel == Some(HitTarget::AppItem(ag.group_idx, *ii));
-                            let dim = !state.matches_search(&entry.name);
-                            self.draw_app_entry(&rt, entry, *hit_r, *icon_r, hovered, dim);
-                        }
-                    }
-                }
-            }
-        } else {
-            // 全部应用视图外框卡片
-            self.draw_glass_card(&rt, RectF::new(338.0, 64.0, PANEL_W - 356.0, 510.0), 12.0);
-            let flat = state.all_apps_flat();
-            for (flat_idx, gi, ii, hit_r, icon_r) in &l.all_app_items {
-                if let Some(entry) = state
-                    .app_groups
-                    .get(*gi)
-                    .and_then(|g| g.items.get(*ii))
-                {
-                    let hovered = state.hover_panel == Some(HitTarget::AllAppItem(*flat_idx));
-                    self.draw_app_entry(&rt, entry, *hit_r, *icon_r, hovered, false);
-                }
-            }
-            if flat.is_empty() {
-                if let Ok(empty_b) = Self::solid(&rt, 0x9CA9BE, 0.8) {
-                    Self::draw_text(
-                        &rt,
-                        "未找到匹配的应用，按 Enter 可直接通过默认浏览器搜索",
-                        RectF::new(360.0, 280.0, 660.0, 30.0),
-                        &self.fmt.f14,
-                        &empty_b.cast::<ID2D1Brush>().unwrap(),
-                    );
-                }
-            }
         }
 
         // ===== 6. 底栏 =====
-        if let Ok(div) = Self::solid(&rt, 0xFFFFFF, 0.08) {
+        if let Ok(div) = Self::solid(&rt, pal.divider.hex, pal.divider.alpha) {
             rt.DrawLine(
                 D2D_POINT_2F {
                     x: 0.0,
                     y: l.footer_top,
                 },
                 D2D_POINT_2F {
-                    x: PANEL_W,
+                    x: panel_w,
                     y: l.footer_top,
                 },
                 &div.cast::<ID2D1Brush>().unwrap(),
-                1.0,
+                pal.border_width,
                 None,
             );
         }
@@ -1406,15 +1726,15 @@ impl Renderer {
         let av_cx = l.user_btn.left + 16.0;
         let av_cy = (l.user_btn.top + l.user_btn.bottom) * 0.5;
         if state.hover_panel == Some(HitTarget::FooterUser) {
-            if let Ok(hbg) = Self::solid(&rt, 0xFFFFFF, 0.06) {
+            if let Ok(hbg) = Self::solid(&rt, pal.pill_hover_bg.hex, pal.pill_hover_bg.alpha) {
                 rt.FillRoundedRectangle(&rounded(l.user_btn, 8.0), &hbg.cast::<ID2D1Brush>().unwrap());
             }
         }
         if let Ok(av_bg) = Self::linear_grad(
             &rt,
             RectF::new(av_cx - 13.0, av_cy - 13.0, 26.0, 26.0),
-            rgba(0x4E8BFF, 0.95),
-            rgba(0x2557B8, 0.95),
+            rgba(pal.accent.hex, 0.95),
+            rgba(pal.progress_from.hex, 0.95),
             false,
         ) {
             rt.FillEllipse(
@@ -1442,7 +1762,7 @@ impl Renderer {
                 &wt.cast::<ID2D1Brush>().unwrap(),
             );
         }
-        if let Ok(ub) = Self::solid(&rt, 0xE5ECF7, 0.95) {
+        if let Ok(ub) = Self::solid(&rt, pal.text_primary.hex, pal.text_primary.alpha) {
             Self::draw_text(
                 &rt,
                 &state.username,
@@ -1452,19 +1772,65 @@ impl Renderer {
             );
         }
 
+        // 用户名右侧：「组件」快速启动收纳胶囊触发钮（icon + 文字）
+        let fw = l.footer_widgets;
+        let fw_active = state.widget_launcher_open;
+        let fw_hovered = state.hover_panel == Some(HitTarget::FooterWidgets);
+        if fw_active || fw_hovered {
+            let (bg_c, bg_a) = if fw_active {
+                (pal.accent.hex, 0.20)
+            } else {
+                (pal.pill_hover_bg.hex, pal.pill_hover_bg.alpha)
+            };
+            if let Ok(bg) = Self::solid(&rt, bg_c, bg_a) {
+                rt.FillRoundedRectangle(&rounded(fw, 9.0), &bg.cast::<ID2D1Brush>().unwrap());
+            }
+            if fw_active {
+                if let Ok(bd) = Self::solid(&rt, pal.accent.hex, 0.65) {
+                    rt.DrawRoundedRectangle(&rounded(fw, 9.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
+                }
+            }
+        }
+        // 四宫格小图标
+        let ic_c = if fw_active { pal.accent.hex } else { pal.text_secondary.hex };
+        let ic_a = if fw_active { 0.98 } else { pal.text_secondary.alpha };
+        if let Ok(ic_b) = Self::solid(&rt, ic_c, ic_a) {
+            let brush: ID2D1Brush = ic_b.cast().unwrap();
+            let ix = fw.left + 10.0;
+            let iy = (fw.top + fw.bottom) * 0.5 - 6.0;
+            for (dx, dy) in [(0.0, 0.0), (7.0, 0.0), (0.0, 7.0), (7.0, 7.0)] {
+                rt.FillRoundedRectangle(
+                    &rounded(RectF::new(ix + dx, iy + dy, 5.0, 5.0), 1.4),
+                    &brush,
+                );
+            }
+        }
+        let fw_text = if is_en { "Widgets" } else { "组件" };
+        let fw_tc = if fw_active { pal.accent.hex } else { pal.text_primary.hex };
+        let fw_ta = if fw_active { 0.98 } else { pal.text_primary.alpha };
+        if let Ok(tb) = Self::solid(&rt, fw_tc, fw_ta) {
+            Self::draw_text(
+                &rt,
+                fw_text,
+                RectF::new(fw.left + 26.0, fw.top, fw.width() - 30.0, fw.height()),
+                &self.fmt.f12_semi,
+                &tb.cast::<ID2D1Brush>().unwrap(),
+            );
+        }
+
         // 竖线分隔
-        if let Ok(sep) = Self::solid(&rt, 0xFFFFFF, 0.12) {
+        if let Ok(sep) = Self::solid(&rt, pal.divider.hex, pal.divider.alpha) {
             rt.DrawLine(
                 D2D_POINT_2F {
-                    x: 126.0,
+                    x: 206.0,
                     y: l.footer_top + 14.0,
                 },
                 D2D_POINT_2F {
-                    x: 126.0,
+                    x: 206.0,
                     y: PANEL_H - 14.0,
                 },
                 &sep.cast::<ID2D1Brush>().unwrap(),
-                1.0,
+                pal.border_width,
                 None,
             );
         }
@@ -1478,7 +1844,34 @@ impl Renderer {
             dpiX: 96.0,
             dpiY: 96.0,
         };
-        for (idx, tr) in l.tray_items.iter().enumerate() {
+        // 溢出翻页箭头（左）
+        if let Some(prev_r) = l.tray_prev_btn {
+            let can_prev = l.tray_hidden_left > 0;
+            let hovered = can_prev && state.hover_panel == Some(HitTarget::TrayScrollPrev);
+            let bg_c = if hovered { pal.tray_hover_bg } else { pal.tray_bg };
+            let bd_c = if hovered { pal.tray_hover_border } else { pal.tray_border };
+            if let Ok(bg) = Self::solid(&rt, bg_c.hex, if can_prev { bg_c.alpha } else { bg_c.alpha * 0.45 }) {
+                rt.FillRoundedRectangle(&rounded(prev_r, 7.0), &bg.cast::<ID2D1Brush>().unwrap());
+            }
+            if let Ok(bd) = Self::solid(&rt, bd_c.hex, if can_prev { bd_c.alpha } else { bd_c.alpha * 0.45 }) {
+                rt.DrawRoundedRectangle(&rounded(prev_r, 7.0), &bd.cast::<ID2D1Brush>().unwrap(), pal.border_width, None);
+            }
+            let glyph_alpha = if can_prev { pal.text_primary.alpha } else { 0.30 };
+            if let Ok(fg) = Self::solid(&rt, pal.text_primary.hex, glyph_alpha) {
+                Self::draw_text(&rt, "‹", prev_r, &self.fmt.f11_center, &fg.cast::<ID2D1Brush>().unwrap());
+            }
+            if l.tray_flash_left {
+                let dot_a = if state.flash_phase { 1.0 } else { 0.45 };
+                if let Ok(dot) = Self::solid(&rt, 0xFF5A2B, dot_a) {
+                    rt.FillRoundedRectangle(
+                        &rounded(RectF::new(prev_r.right - 6.0, prev_r.top + 2.0, 5.0, 5.0), 2.5),
+                        &dot.cast::<ID2D1Brush>().unwrap(),
+                    );
+                }
+            }
+        }
+
+        for &(idx, tr) in &l.tray_items {
             if let Some(app) = state.running_apps.get(idx) {
                 let hovered = state.hover_panel == Some(HitTarget::TrayItem(idx));
                 if app.is_flashing {
@@ -1486,17 +1879,24 @@ impl Renderer {
                     let flash_bg = if state.flash_phase { 0.42 } else { 0.14 };
                     let flash_bd = if state.flash_phase { 0.92 } else { 0.40 };
                     if let Ok(bg) = Self::solid(&rt, 0xFF6A2B, flash_bg) {
-                        rt.FillRoundedRectangle(&rounded(*tr, 8.0), &bg.cast::<ID2D1Brush>().unwrap());
+                        rt.FillRoundedRectangle(&rounded(tr, 8.0), &bg.cast::<ID2D1Brush>().unwrap());
                     }
                     if let Ok(bd) = Self::solid(&rt, 0xFF8C52, flash_bd) {
-                        rt.DrawRoundedRectangle(&rounded(*tr, 8.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.2, None);
+                        rt.DrawRoundedRectangle(&rounded(tr, 8.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.2, None);
                     }
                 } else {
-                    if let Ok(bg) = Self::solid(&rt, 0xFFFFFF, if hovered { 0.14 } else { 0.05 }) {
-                        rt.FillRoundedRectangle(&rounded(*tr, 8.0), &bg.cast::<ID2D1Brush>().unwrap());
+                    let tbg = if hovered { pal.tray_hover_bg } else { pal.tray_bg };
+                    let tbd = if hovered { pal.tray_hover_border } else { pal.tray_border };
+                    if let Ok(bg) = Self::solid(&rt, tbg.hex, tbg.alpha) {
+                        rt.FillRoundedRectangle(&rounded(tr, 8.0), &bg.cast::<ID2D1Brush>().unwrap());
                     }
-                    if let Ok(bd) = Self::solid(&rt, 0xFFFFFF, if hovered { 0.22 } else { 0.09 }) {
-                        rt.DrawRoundedRectangle(&rounded(*tr, 8.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
+                    if let Ok(bd) = Self::solid(&rt, tbd.hex, tbd.alpha) {
+                        rt.DrawRoundedRectangle(
+                            &rounded(tr, 8.0),
+                            &bd.cast::<ID2D1Brush>().unwrap(),
+                            pal.border_width,
+                            None,
+                        );
                     }
                 }
 
@@ -1530,20 +1930,20 @@ impl Renderer {
                         .unwrap_or('A')
                         .to_uppercase()
                         .to_string();
-                    if let Ok(wt) = Self::solid(&rt, 0xE6EEF8, 0.95) {
+                    if let Ok(wt) = Self::solid(&rt, pal.text_primary.hex, pal.text_primary.alpha) {
                         Self::draw_text(
                             &rt,
                             &ch,
-                            *tr,
+                            tr,
                             &self.fmt.f11_center,
                             &wt.cast::<ID2D1Brush>().unwrap(),
                         );
                     }
                 }
 
-                // 有打开并最小化窗口的底部显示亮蓝指示条
+                // 有打开并最小化窗口的底部显示指示条
                 if app.is_minimized {
-                    if let Ok(bar) = Self::solid(&rt, 0x5AA0FF, 0.95) {
+                    if let Ok(bar) = Self::solid(&rt, pal.tray_indicator.hex, pal.tray_indicator.alpha) {
                         let ind = RectF::new(tr.left + 11.0, tr.bottom - 2.5, 10.0, 2.0);
                         rt.FillRoundedRectangle(
                             &rounded(ind, 1.0),
@@ -1556,7 +1956,7 @@ impl Renderer {
                 if app.is_flashing {
                     let dot_cx = tr.right - 4.0;
                     let dot_cy = tr.top + 4.0;
-                    if let Ok(red) = Self::solid(&rt, 0xF04438, 0.98) {
+                    if let Ok(red) = Self::solid(&rt, pal.power_icon.hex, 0.98) {
                         rt.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F { x: dot_cx, y: dot_cy },
@@ -1570,120 +1970,95 @@ impl Renderer {
             }
         }
 
+        // 溢出翻页箭头（右）
+        if let Some(next_r) = l.tray_next_btn {
+            let can_next = l.tray_hidden_right > 0;
+            let hovered = can_next && state.hover_panel == Some(HitTarget::TrayScrollNext);
+            let bg_c = if hovered { pal.tray_hover_bg } else { pal.tray_bg };
+            let bd_c = if hovered { pal.tray_hover_border } else { pal.tray_border };
+            if let Ok(bg) = Self::solid(&rt, bg_c.hex, if can_next { bg_c.alpha } else { bg_c.alpha * 0.45 }) {
+                rt.FillRoundedRectangle(&rounded(next_r, 7.0), &bg.cast::<ID2D1Brush>().unwrap());
+            }
+            if let Ok(bd) = Self::solid(&rt, bd_c.hex, if can_next { bd_c.alpha } else { bd_c.alpha * 0.45 }) {
+                rt.DrawRoundedRectangle(&rounded(next_r, 7.0), &bd.cast::<ID2D1Brush>().unwrap(), pal.border_width, None);
+            }
+            let glyph_alpha = if can_next { pal.text_primary.alpha } else { 0.30 };
+            if let Ok(fg) = Self::solid(&rt, pal.text_primary.hex, glyph_alpha) {
+                Self::draw_text(&rt, "›", next_r, &self.fmt.f11_center, &fg.cast::<ID2D1Brush>().unwrap());
+            }
+            if l.tray_flash_right {
+                let dot_a = if state.flash_phase { 1.0 } else { 0.45 };
+                if let Ok(dot) = Self::solid(&rt, 0xFF5A2B, dot_a) {
+                    rt.FillRoundedRectangle(
+                        &rounded(RectF::new(next_r.right - 6.0, next_r.top + 2.0, 5.0, 5.0), 2.5),
+                        &dot.cast::<ID2D1Brush>().unwrap(),
+                    );
+                }
+            }
+        }
+
         // 右下角 设置 / 锁屏 / 电源
-        self.draw_icon_square_btn(
+        self.draw_themed_icon_square_btn(
             &rt,
             l.footer_settings,
             state.hover_panel == Some(HitTarget::FooterSettings),
+            &pal,
         );
         self.draw_gear_icon(
             &rt,
             (l.footer_settings.left + l.footer_settings.right) * 0.5,
             (l.footer_settings.top + l.footer_settings.bottom) * 0.5,
+            pal.icon_muted.hex,
+            pal.icon_muted.alpha,
         );
 
-        self.draw_icon_square_btn(
+        self.draw_themed_icon_square_btn(
             &rt,
             l.footer_lock,
             state.hover_panel == Some(HitTarget::FooterLock),
+            &pal,
         );
         self.draw_lock_icon(
             &rt,
             (l.footer_lock.left + l.footer_lock.right) * 0.5,
             (l.footer_lock.top + l.footer_lock.bottom) * 0.5,
+            pal.icon_muted.hex,
+            pal.icon_muted.alpha,
         );
 
-        self.draw_icon_square_btn(
+        self.draw_themed_icon_square_btn(
             &rt,
             l.footer_power,
             state.hover_panel == Some(HitTarget::FooterPower),
+            &pal,
         );
         self.draw_power_icon(
             &rt,
             (l.footer_power.left + l.footer_power.right) * 0.5,
             (l.footer_power.top + l.footer_power.bottom) * 0.5,
+            pal.power_icon.hex,
+            pal.power_icon.alpha,
         );
 
-        // ===== 7. 轻提示 Toast =====
-        if let Some((msg, _)) = &state.toast {
-            let tw = (self.measure_text_width(msg, &self.fmt.f12) + 36.0).clamp(160.0, 520.0);
-            let tr = RectF::new((PANEL_W - tw) * 0.5, PANEL_H - 96.0, tw, 32.0);
-            if let Ok(bg) = Self::solid(&rt, 0x0E1420, 0.92) {
-                rt.FillRoundedRectangle(&rounded(tr, 16.0), &bg.cast::<ID2D1Brush>().unwrap());
-            }
-            if let Ok(bd) = Self::solid(&rt, 0x67A9FF, 0.5) {
-                rt.DrawRoundedRectangle(&rounded(tr, 16.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
-            }
-            if let Ok(wt) = Self::solid(&rt, 0xF1F5FC, 0.98) {
-                Self::draw_text(
-                    &rt,
-                    msg,
-                    tr,
-                    &self.fmt.f11_center,
-                    &wt.cast::<ID2D1Brush>().unwrap(),
-                );
-            }
-        }
+        // ===== 7 & 8. 轻提示 Toast 与底栏应用 Tooltip 已移交独立无焦点顶层窗口 overlay_tip 渲染，避免被 WebView2 子窗口遮挡 =====
 
-        // ===== 8. 底栏应用名称 Tooltip（最后绘制，保证置顶且支持多行）=====
-        if let Some(HitTarget::TrayItem(idx)) = state.hover_panel {
-            if let (Some(tr), Some(app)) = (l.tray_items.get(idx), state.running_apps.get(idx)) {
-                let label = app
-                    .name
-                    .trim()
-                    .replace("\r\n", "\n")
-                    .replace('\r', "\n");
-                if !label.is_empty() {
-                    const TIP_MAX_W: f32 = 280.0;
-                    const TIP_PAD_X: f32 = 14.0;
-                    const TIP_PAD_Y: f32 = 12.0;
-                    const TIP_GAP: f32 = 8.0;
-                    const TIP_MAX_H: f32 = 120.0;
-
-                    let content_max_w = TIP_MAX_W - TIP_PAD_X * 2.0;
-                    let (text_w, mut text_h) =
-                        self.measure_wrapped_text(&label, &self.fmt.f11_center, content_max_w);
-                    // DirectWrite 高度偏紧，略加行间呼吸感
-                    text_h += 2.0;
-                    let tip_w = (text_w + TIP_PAD_X * 2.0).clamp(64.0, TIP_MAX_W);
-                    let tip_h = (text_h + TIP_PAD_Y * 2.0).clamp(28.0, TIP_MAX_H);
-                    // 始终吸附在对应底栏图标正上方，不因待办输入框等上移
-                    let tip_x = ((tr.left + tr.right) * 0.5 - tip_w * 0.5)
-                        .clamp(14.0, PANEL_W - 14.0 - tip_w);
-                    let tip_y = (tr.top - TIP_GAP - tip_h).max(8.0);
-                    let tip_r = RectF::new(tip_x, tip_y, tip_w, tip_h);
-                    let text_r = RectF::new(
-                        tip_r.left + TIP_PAD_X,
-                        tip_r.top + TIP_PAD_Y,
-                        tip_w - TIP_PAD_X * 2.0,
-                        tip_h - TIP_PAD_Y * 2.0,
+        if let Some(drag) = &state.drag {
+            if let Some(app) = state.installed_apps.get(drag.app_index) {
+                let icon = RectF::new(drag.x - 23.0, drag.y - 28.0, 46.0, 46.0);
+                if let Ok(shadow) = Self::solid(&rt, 0x67A9FF, 0.35) {
+                    rt.FillRoundedRectangle(
+                        &rounded(RectF::new(icon.left - 4.0, icon.top - 4.0, 54.0, 54.0), 14.0),
+                        &shadow.cast::<ID2D1Brush>().unwrap(),
                     );
-
-                    // 不透明底，确保盖住下方待办输入框等元素
-                    if let Ok(bg) = Self::solid(&rt, 0x0C121D, 1.0) {
-                        rt.FillRoundedRectangle(
-                            &rounded(tip_r, 6.0),
-                            &bg.cast::<ID2D1Brush>().unwrap(),
-                        );
-                    }
-                    if let Ok(bd) = Self::solid(&rt, 0xFFFFFF, 0.22) {
-                        rt.DrawRoundedRectangle(
-                            &rounded(tip_r, 6.0),
-                            &bd.cast::<ID2D1Brush>().unwrap(),
-                            1.0,
-                            None,
-                        );
-                    }
-                    if let Ok(wt) = Self::solid(&rt, 0xEFF4FC, 1.0) {
-                        self.draw_wrapped_text(
-                            &rt,
-                            &label,
-                            text_r,
-                            &self.fmt.f11_center,
-                            &wt.cast::<ID2D1Brush>().unwrap(),
-                        );
-                    }
                 }
+                let entry = AppEntry {
+                    name: app.name.clone(),
+                    glyph: IconGlyph::Cursor,
+                    bg_top: 0x2C3544,
+                    bg_bottom: 0x1A212C,
+                    target: app.lnk_path.clone(),
+                };
+                self.draw_app_entry(&rt, &entry, icon, icon, true, false);
             }
         }
 
@@ -1692,6 +2067,621 @@ impl Renderer {
             Err(e) => {
                 if e.code() == D2DERR_RECREATE_TARGET {
                     self.dc_rt = None;
+                }
+            }
+        }
+    }
+
+    unsafe fn draw_icon_bitmap(&self, rt: &ID2D1DCRenderTarget, icon: &IconRgba, dest: RectF) {
+        let bmp_props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        if let Ok(bmp) = rt.CreateBitmap(
+            D2D_SIZE_U {
+                width: icon.width,
+                height: icon.height,
+            },
+            Some(icon.premul_bgra.as_ptr() as *const _),
+            icon.width * 4,
+            &bmp_props,
+        ) {
+            let dst = d2d_rect(dest);
+            let _ = rt.DrawBitmap(
+                &bmp,
+                Some(&dst),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+    }
+
+    unsafe fn draw_pinned(&self, rt: &ID2D1DCRenderTarget, state: &AppState, l: &PanelLayout) {
+        if state.draft.is_some() {
+            self.draw_pill_button(
+                rt,
+                l.save_group_btn,
+                "保存更改",
+                state.hover_panel == Some(HitTarget::SaveGroup),
+            );
+            self.draw_pill_button(
+                rt,
+                l.cancel_group_btn,
+                "取消",
+                state.hover_panel == Some(HitTarget::CancelGroup),
+            );
+        } else {
+            self.draw_pill_button(
+                rt,
+                l.new_group_btn,
+                "+ 新建分组",
+                state.hover_panel == Some(HitTarget::NewGroupBtn),
+            );
+            self.draw_icon_square_btn(
+                rt,
+                l.group_settings_btn,
+                state.hover_panel == Some(HitTarget::GroupSettingsBtn),
+            );
+            self.draw_sliders_icon(
+                rt,
+                (l.group_settings_btn.left + l.group_settings_btn.right) * 0.5,
+                (l.group_settings_btn.top + l.group_settings_btn.bottom) * 0.5,
+            );
+        }
+
+        let clip = d2d_rect(l.pin_viewport);
+        let _ = rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        if !state.pins_ready && state.app_groups.is_empty() && state.loose_pins.is_empty() {
+            if let Ok(tb) = Self::solid(rt, 0x9CA9BE, 0.88) {
+                Self::draw_text(
+                    rt,
+                    "正在读取开始菜单的固定项…",
+                    l.pin_viewport,
+                    &self.fmt.f14_semi_center,
+                    &tb.cast::<ID2D1Brush>().unwrap(),
+                );
+            }
+        } else if state.pins_ready
+            && state.app_groups.is_empty()
+            && state.loose_pins.is_empty()
+            && state.draft.is_none()
+        {
+            if let Ok(tb) = Self::solid(rt, 0x9CA9BE, 0.88) {
+                Self::draw_text(
+                    rt,
+                    "开始菜单里还没有固定的应用",
+                    l.pin_viewport,
+                    &self.fmt.f14_semi_center,
+                    &tb.cast::<ID2D1Brush>().unwrap(),
+                );
+            }
+        }
+
+        let drop_group = match state.drag.as_ref().map(|d| d.spot) {
+            Some(crate::model::DragSpot::Group(idx)) => Some(idx),
+            _ => None,
+        };
+        for ag in &l.pinned_groups {
+            if let Some(group) = state.app_groups.get(ag.group_idx) {
+                self.draw_glass_card(rt, ag.card, 12.0);
+                if drop_group == Some(ag.group_idx) {
+                    if let Ok(bd) = Self::solid(rt, 0x67A9FF, 0.9) {
+                        rt.DrawRoundedRectangle(
+                            &rounded(ag.card, 12.0),
+                            &bd.cast::<ID2D1Brush>().unwrap(),
+                            1.6,
+                            None,
+                        );
+                    }
+                }
+                self.draw_group_icon(rt, group.icon_kind, ag.card.left + 18.0, ag.card.top + 20.0);
+                if let Ok(tb) = Self::solid(rt, 0xE8EEF8, 0.96) {
+                    Self::draw_text(
+                        rt,
+                        &format!("{} ({})", group.title, group.items.len()),
+                        RectF::new(ag.card.left + 32.0, ag.card.top + 10.0, ag.card.width() - 44.0, 20.0),
+                        &self.fmt.f13_semi,
+                        &tb.cast::<ID2D1Brush>().unwrap(),
+                    );
+                }
+                if group.items.is_empty() {
+                    if let Ok(tb) = Self::solid(rt, 0x8F9DB4, 0.8) {
+                        Self::draw_text(
+                            rt,
+                            "把应用拖到这里",
+                            RectF::new(ag.card.left + 12.0, ag.card.top + 48.0, ag.card.width() - 24.0, 28.0),
+                            &self.fmt.f11_center,
+                            &tb.cast::<ID2D1Brush>().unwrap(),
+                        );
+                    }
+                }
+                for (ii, hit_r, icon_r) in &ag.items {
+                    if let Some(entry) = group.items.get(*ii) {
+                        let hovered = state.hover_panel == Some(HitTarget::AppItem(ag.group_idx, *ii));
+                        let dim = !state.matches_search(&entry.name);
+                        self.draw_app_entry(rt, entry, *hit_r, *icon_r, hovered, dim);
+                    }
+                }
+            }
+        }
+
+        for tile in &l.loose_tiles {
+            if let Some(entry) = state.loose_pins.get(tile.index) {
+                let hovered = state.hover_panel == Some(HitTarget::LoosePin(tile.index));
+                self.draw_glass_card(rt, tile.card, 12.0);
+                let dim = !state.matches_search(&entry.name);
+                self.draw_app_entry(rt, entry, tile.card, tile.icon, hovered, dim);
+            }
+        }
+
+        if let Some(draft) = &state.draft {
+            if l.draft_card.width() > 1.0 {
+                let hot = state.drag.as_ref().map(|d| d.spot) == Some(crate::model::DragSpot::Draft);
+                self.draw_glass_card(rt, l.draft_card, 12.0);
+                if let Ok(bd) = Self::solid(rt, 0x67A9FF, if hot { 0.95 } else { 0.55 }) {
+                    rt.DrawRoundedRectangle(
+                        &rounded(l.draft_card, 12.0),
+                        &bd.cast::<ID2D1Brush>().unwrap(),
+                        1.4,
+                        None,
+                    );
+                }
+                if let Ok(tb) = Self::solid(rt, 0xE8EEF8, 0.96) {
+                    Self::draw_text(
+                        rt,
+                        "新建分组",
+                        RectF::new(l.draft_card.left + 12.0, l.draft_card.top + 8.0, l.draft_card.width() - 24.0, 24.0),
+                        &self.fmt.f13_semi,
+                        &tb.cast::<ID2D1Brush>().unwrap(),
+                    );
+                }
+                let focused = state.active_input == ActiveInput::GroupName;
+                if let Ok(bg) = Self::solid(rt, 0xFFFFFF, if focused { 0.10 } else { 0.05 }) {
+                    rt.FillRoundedRectangle(&rounded(l.draft_name, 8.0), &bg.cast::<ID2D1Brush>().unwrap());
+                }
+                if let Ok(bd) = Self::solid(rt, if focused { 0x67A9FF } else { 0xFFFFFF }, if focused { 0.7 } else { 0.16 }) {
+                    rt.DrawRoundedRectangle(&rounded(l.draft_name, 8.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
+                }
+                let name_r = RectF::new(l.draft_name.left + 10.0, l.draft_name.top, l.draft_name.width() - 16.0, l.draft_name.height());
+                if draft.name.is_empty() {
+                    if let Ok(ph) = Self::solid(rt, 0x8F9DB4, 0.8) {
+                        Self::draw_text(rt, "分组名称", name_r, &self.fmt.f12, &ph.cast::<ID2D1Brush>().unwrap());
+                    }
+                } else if let Ok(tb) = Self::solid(rt, 0xF4F7FC, 0.96) {
+                    Self::draw_text(rt, &draft.name, name_r, &self.fmt.f12, &tb.cast::<ID2D1Brush>().unwrap());
+                }
+                if focused && state.caret_visible {
+                    let tw = self.measure_text_width(&draft.name, &self.fmt.f12);
+                    let cx = (name_r.left + tw + 1.0).min(l.draft_name.right - 4.0);
+                    if let Ok(cb) = Self::solid(rt, 0x67A9FF, 0.95) {
+                        rt.DrawLine(
+                            D2D_POINT_2F { x: cx, y: l.draft_name.top + 8.0 },
+                            D2D_POINT_2F { x: cx, y: l.draft_name.bottom - 8.0 },
+                            &cb.cast::<ID2D1Brush>().unwrap(),
+                            1.4,
+                            None,
+                        );
+                    }
+                }
+                if let Ok(bg) = Self::solid(rt, 0x2F7CF6, if hot { 0.18 } else { 0.08 }) {
+                    rt.FillRoundedRectangle(&rounded(l.draft_add, 10.0), &bg.cast::<ID2D1Brush>().unwrap());
+                }
+                if let Ok(bd) = Self::solid(rt, 0x67A9FF, 0.65) {
+                    rt.DrawRoundedRectangle(&rounded(l.draft_add, 10.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.2, None);
+                }
+                let add_label = if draft.checked.is_empty() {
+                    "添加首批应用".to_string()
+                } else {
+                    format!("已选 {} 个，点击修改", draft.checked.len())
+                };
+                if let Ok(tb) = Self::solid(rt, 0xD6E6FF, 0.95) {
+                    Self::draw_text(
+                        rt,
+                        &add_label,
+                        l.draft_add,
+                        &self.fmt.f12_semi_center,
+                        &tb.cast::<ID2D1Brush>().unwrap(),
+                    );
+                }
+            }
+        }
+
+        if state.drag.as_ref().map(|d| d.spot) == Some(crate::model::DragSpot::Loose) {
+            if let Ok(bd) = Self::solid(rt, 0x67A9FF, 0.45) {
+                rt.DrawRoundedRectangle(
+                    &rounded(l.pin_viewport, 12.0),
+                    &bd.cast::<ID2D1Brush>().unwrap(),
+                    1.2,
+                    None,
+                );
+            }
+        }
+
+        let _ = rt.PopAxisAlignedClip();
+        if let Some(picker) = &l.picker {
+            self.draw_picker(rt, state, picker);
+        }
+    }
+
+    unsafe fn draw_picker(&self, rt: &ID2D1DCRenderTarget, state: &AppState, picker: &crate::layout::PickerLayout) {
+        if let Ok(bg) = Self::solid(rt, 0x161E2C, 0.98) {
+            rt.FillRoundedRectangle(&rounded(picker.card, 14.0), &bg.cast::<ID2D1Brush>().unwrap());
+        }
+        if let Ok(bd) = Self::solid(rt, 0xFFFFFF, 0.14) {
+            rt.DrawRoundedRectangle(&rounded(picker.card, 14.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
+        }
+        let title = state
+            .draft
+            .as_ref()
+            .map(|d| {
+                let name = if d.name.trim().is_empty() { "新分组" } else { d.name.trim() };
+                format!("添加应用到【{name}】")
+            })
+            .unwrap_or_else(|| "添加应用".to_string());
+        if let Ok(tb) = Self::solid(rt, 0xF4F7FC, 0.96) {
+            Self::draw_text(
+                rt,
+                &title,
+                RectF::new(picker.card.left + 16.0, picker.card.top + 10.0, picker.card.width() - 32.0, 28.0),
+                &self.fmt.f13_semi,
+                &tb.cast::<ID2D1Brush>().unwrap(),
+            );
+        }
+        let focused = state.active_input == ActiveInput::PickerSearch;
+        if let Ok(bg) = Self::solid(rt, 0xFFFFFF, if focused { 0.10 } else { 0.05 }) {
+            rt.FillRoundedRectangle(&rounded(picker.search, 8.0), &bg.cast::<ID2D1Brush>().unwrap());
+        }
+        if let Ok(bd) = Self::solid(rt, if focused { 0x67A9FF } else { 0xFFFFFF }, if focused { 0.65 } else { 0.14 }) {
+            rt.DrawRoundedRectangle(&rounded(picker.search, 8.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
+        }
+        let query = state.draft.as_ref().map(|d| d.picker_query.as_str()).unwrap_or("");
+        let search_r = RectF::new(picker.search.left + 10.0, picker.search.top, picker.search.width() - 16.0, picker.search.height());
+        if query.is_empty() {
+            if let Ok(ph) = Self::solid(rt, 0x8F9DB4, 0.8) {
+                Self::draw_text(rt, "搜索系统应用", search_r, &self.fmt.f12, &ph.cast::<ID2D1Brush>().unwrap());
+            }
+        } else if let Ok(tb) = Self::solid(rt, 0xF4F7FC, 0.96) {
+            Self::draw_text(rt, query, search_r, &self.fmt.f12, &tb.cast::<ID2D1Brush>().unwrap());
+        }
+
+        let _ = rt.PushAxisAlignedClip(&d2d_rect(picker.list), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if !state.apps_ready {
+            if let Ok(tb) = Self::solid(rt, 0x9CA9BE, 0.85) {
+                Self::draw_text(rt, "正在读取应用列表…", picker.list, &self.fmt.f12, &tb.cast::<ID2D1Brush>().unwrap());
+            }
+        }
+        let checked = state.draft.as_ref().map(|d| d.checked.clone()).unwrap_or_default();
+        for (idx, row) in &picker.rows {
+            let Some(app) = state.installed_apps.get(*idx) else { continue };
+            let on = checked.iter().any(|k| k == &crate::pins::lnk_key(&app.lnk_path));
+            let hover = state.hover_panel == Some(HitTarget::PickerRow(*idx));
+            if hover {
+                if let Ok(bg) = Self::solid(rt, 0xFFFFFF, 0.06) {
+                    rt.FillRoundedRectangle(&rounded(*row, 6.0), &bg.cast::<ID2D1Brush>().unwrap());
+                }
+            }
+            let box_r = RectF::new(row.left + 8.0, row.top + 8.0, 16.0, 16.0);
+            if let Ok(bd) = Self::solid(rt, if on { 0x3D8BFF } else { 0xFFFFFF }, if on { 0.95 } else { 0.35 }) {
+                if on {
+                    rt.FillRoundedRectangle(&rounded(box_r, 4.0), &bd.cast::<ID2D1Brush>().unwrap());
+                } else {
+                    rt.DrawRoundedRectangle(&rounded(box_r, 4.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.2, None);
+                }
+            }
+            if on {
+                if let Ok(mk) = Self::solid(rt, 0xFFFFFF, 0.98) {
+                    let b: ID2D1Brush = mk.cast().unwrap();
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: box_r.left + 3.0, y: box_r.top + 8.0 },
+                        D2D_POINT_2F { x: box_r.left + 6.5, y: box_r.bottom - 3.0 },
+                        &b,
+                        1.6,
+                        None,
+                    );
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: box_r.left + 6.5, y: box_r.bottom - 3.0 },
+                        D2D_POINT_2F { x: box_r.right - 3.0, y: box_r.top + 4.0 },
+                        &b,
+                        1.6,
+                        None,
+                    );
+                }
+            }
+            if let Ok(tb) = Self::solid(rt, 0xE8EEF8, 0.95) {
+                Self::draw_text(
+                    rt,
+                    &app.name,
+                    RectF::new(box_r.right + 10.0, row.top, row.width() - 42.0, row.height()),
+                    &self.fmt.f12,
+                    &tb.cast::<ID2D1Brush>().unwrap(),
+                );
+            }
+        }
+        let _ = rt.PopAxisAlignedClip();
+
+        let count = state.draft.as_ref().map(|d| d.checked.len()).unwrap_or(0);
+        self.draw_pill_button(rt, picker.cancel, "取消", state.hover_panel == Some(HitTarget::PickerCancel));
+        self.draw_pill_button(
+            rt,
+            picker.confirm,
+            &format!("确认添加 ({count})"),
+            state.hover_panel == Some(HitTarget::PickerConfirm),
+        );
+    }
+
+    unsafe fn draw_all_apps(&self, rt: &ID2D1DCRenderTarget, state: &AppState, l: &PanelLayout) {
+        let filters = [
+            (AllAppFilter::All, "全部", l.all_filters[0]),
+            (AllAppFilter::Recent, "最近安装", l.all_filters[1]),
+            (AllAppFilter::System, "系统工具", l.all_filters[2]),
+        ];
+        for (filter, label, rect) in filters {
+            self.draw_tab_btn(
+                rt,
+                rect,
+                label,
+                state.all_filter == filter,
+                state.hover_panel == Some(HitTarget::FilterChip(filter)),
+            );
+        }
+        let sort_label = if state.all_sort_az {
+            "排序: A-Z"
+        } else {
+            "排序: Z-A"
+        };
+        self.draw_pill_button(
+            rt,
+            l.all_sort_btn,
+            sort_label,
+            state.hover_panel == Some(HitTarget::AllAppSort),
+        );
+
+        let clip = d2d_rect(l.all_viewport);
+        let _ = rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        if !state.apps_ready {
+            if let Ok(tb) = Self::solid(rt, 0x9CA9BE, 0.85) {
+                Self::draw_text(
+                    rt,
+                    "正在读取开始菜单…",
+                    l.all_viewport,
+                    &self.fmt.f14_semi_center,
+                    &tb.cast::<ID2D1Brush>().unwrap(),
+                );
+            }
+        } else if l.all_rows.is_empty() {
+            let msg = if state.search_text.trim().is_empty() {
+                match state.all_filter {
+                    AllAppFilter::All => "开始菜单里没有可显示的应用",
+                    AllAppFilter::Recent => "近 30 天没有新安装的应用",
+                    AllAppFilter::System => "没有匹配的系统工具",
+                }
+            } else {
+                "没有匹配的应用，按 Enter 用浏览器搜索"
+            };
+            if let Ok(tb) = Self::solid(rt, 0x9CA9BE, 0.85) {
+                Self::draw_text(
+                    rt,
+                    msg,
+                    l.all_viewport,
+                    &self.fmt.f14_semi_center,
+                    &tb.cast::<ID2D1Brush>().unwrap(),
+                );
+            }
+        }
+
+        for (letter, rect) in &l.all_headers {
+            if !rect.intersects_y(l.all_viewport.top, l.all_viewport.bottom) {
+                continue;
+            }
+            if let Ok(tb) = Self::solid(rt, 0x8FA0B8, 0.95) {
+                Self::draw_text(
+                    rt,
+                    &letter.to_string(),
+                    *rect,
+                    &self.fmt.f13_semi,
+                    &tb.cast::<ID2D1Brush>().unwrap(),
+                );
+            }
+        }
+
+        for row in &l.all_rows {
+            if !row.row.intersects_y(l.all_viewport.top, l.all_viewport.bottom) {
+                continue;
+            }
+            let Some(app) = state.installed_apps.get(row.app_index) else {
+                continue;
+            };
+            let hovered = state.hover_panel == Some(HitTarget::AllAppRow(row.app_index))
+                || state.hover_panel == Some(HitTarget::AllAppPin(row.app_index));
+            let pinned = state.is_pinned(&app.lnk_path);
+            if hovered {
+                if let Ok(bg) = Self::solid(rt, 0xFFFFFF, 0.10) {
+                    rt.FillRoundedRectangle(&rounded(row.row, 10.0), &bg.cast::<ID2D1Brush>().unwrap());
+                }
+            } else if let Ok(bg) = Self::solid(rt, 0xFFFFFF, 0.045) {
+                rt.FillRoundedRectangle(&rounded(row.row, 10.0), &bg.cast::<ID2D1Brush>().unwrap());
+            }
+            if let Ok(bd) = Self::solid(rt, 0xFFFFFF, if hovered { 0.16 } else { 0.08 }) {
+                rt.DrawRoundedRectangle(
+                    &rounded(row.row, 10.0),
+                    &bd.cast::<ID2D1Brush>().unwrap(),
+                    1.0,
+                    None,
+                );
+            }
+
+            if let Some(icon) = crate::apps::peek_icon(&app.lnk_path) {
+                self.draw_icon_bitmap(rt, &icon, row.icon);
+            } else {
+                let ch = app
+                    .name
+                    .chars()
+                    .find(|c| !c.is_whitespace())
+                    .unwrap_or('A')
+                    .to_uppercase()
+                    .to_string();
+                if let Ok(bg) = Self::solid(rt, 0x3A4A63, 0.9) {
+                    rt.FillRoundedRectangle(&rounded(row.icon, 7.0), &bg.cast::<ID2D1Brush>().unwrap());
+                }
+                if let Ok(tb) = Self::solid(rt, 0xF4F7FC, 0.95) {
+                    Self::draw_text(rt, &ch, row.icon, &self.fmt.f12_semi_center, &tb.cast::<ID2D1Brush>().unwrap());
+                }
+            }
+
+            let label = if pinned || hovered {
+                row.label
+            } else {
+                RectF::new(
+                    row.label.left,
+                    row.label.top,
+                    row.row.right - row.label.left - 14.0,
+                    row.label.height(),
+                )
+            };
+            if let Ok(tb) = Self::solid(rt, 0xE6EEF8, 0.96) {
+                self.draw_text_layout_ellipsis(rt, &app.name, label, &self.fmt.f12, &tb.cast::<ID2D1Brush>().unwrap());
+            }
+
+            if pinned || hovered {
+                let pin_hover = state.hover_panel == Some(HitTarget::AllAppPin(row.app_index));
+                if pinned {
+                    if let Ok(bg) = Self::solid(rt, 0x2F7CF6, if pin_hover { 0.55 } else { 0.38 }) {
+                        rt.FillRoundedRectangle(&rounded(row.pin, 7.0), &bg.cast::<ID2D1Brush>().unwrap());
+                    }
+                } else if let Ok(bg) = Self::solid(rt, 0xFFFFFF, if pin_hover { 0.16 } else { 0.08 }) {
+                    rt.FillRoundedRectangle(&rounded(row.pin, 7.0), &bg.cast::<ID2D1Brush>().unwrap());
+                }
+                if let Ok(bd) = Self::solid(rt, 0xFFFFFF, 0.18) {
+                    rt.DrawRoundedRectangle(&rounded(row.pin, 7.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
+                }
+                if let Ok(tb) = Self::solid(rt, 0xF4F7FC, 0.96) {
+                    Self::draw_text(rt, "固定", row.pin, &self.fmt.f11_center, &tb.cast::<ID2D1Brush>().unwrap());
+                }
+            }
+        }
+
+        if l.all_max_scroll > 1.0 {
+            let vh = l.all_viewport.height();
+            let total = vh + l.all_max_scroll;
+            let thumb_h = (vh * vh / total).clamp(28.0, vh);
+            let t = (state.all_scroll / l.all_max_scroll).clamp(0.0, 1.0);
+            let thumb_y = l.all_viewport.top + (vh - thumb_h) * t;
+            let thumb = RectF::new(l.all_viewport.right - 4.0, thumb_y, 2.5, thumb_h);
+            if let Ok(tb) = Self::solid(rt, 0xFFFFFF, 0.28) {
+                rt.FillRoundedRectangle(&rounded(thumb, 1.2), &tb.cast::<ID2D1Brush>().unwrap());
+            }
+        }
+
+        let _ = rt.PopAxisAlignedClip();
+
+        let mut present = [false; 27];
+        for (c, _) in &l.letter_content_y {
+            let rank = section_rank(*c) as usize;
+            if rank < present.len() {
+                present[rank] = true;
+            }
+        }
+        // 两列同时从顶部排，高亮离视口顶最近的字母；同一高度取更靠前的字母
+        let mut active_pick: Option<(f32, u8)> = None;
+        for (c, y) in &l.letter_content_y {
+            if *y <= state.all_scroll + 6.0 {
+                let rank = section_rank(*c);
+                let replace = match active_pick {
+                    None => true,
+                    Some((ay, ar)) => *y > ay + 1.0 || ((*y - ay).abs() <= 1.0 && rank < ar),
+                };
+                if replace {
+                    active_pick = Some((*y, rank));
+                }
+            }
+        }
+        let active_rank = active_pick.map(|(_, rank)| rank as usize);
+        for (i, (_, rect)) in l.all_letters.iter().enumerate() {
+            let hovered = state.hover_panel == Some(HitTarget::AllAppLetter(i as u8));
+            let active = active_rank == Some(i);
+            let (hex, alpha) = if active {
+                (0xF4F7FC, 0.98)
+            } else if present[i] {
+                (0xC5D2E6, if hovered { 1.0 } else { 0.82 })
+            } else {
+                (0x7E8CA3, if hovered { 0.7 } else { 0.38 })
+            };
+            if let Ok(tb) = Self::solid(rt, hex, alpha) {
+                let label = if i == 26 {
+                    "#".to_string()
+                } else {
+                    ((b'A' + i as u8) as char).to_string()
+                };
+                Self::draw_text(rt, &label, *rect, &self.fmt.f10_5, &tb.cast::<ID2D1Brush>().unwrap());
+            }
+        }
+    }
+
+    unsafe fn draw_themed_card(&self, rt: &ID2D1DCRenderTarget, rect: RectF, pal: &PanelPalette) {
+        if let Ok(bg) = Self::solid(rt, pal.card_bg.hex, pal.card_bg.alpha) {
+            rt.FillRoundedRectangle(&rounded(rect, pal.card_radius), &bg.cast::<ID2D1Brush>().unwrap());
+        }
+        if let Ok(bd) = Self::solid(rt, pal.card_border.hex, pal.card_border.alpha) {
+            rt.DrawRoundedRectangle(
+                &rounded(rect, pal.card_radius),
+                &bd.cast::<ID2D1Brush>().unwrap(),
+                pal.border_width,
+                None,
+            );
+        }
+    }
+
+    unsafe fn draw_themed_pill_button(
+        &self,
+        rt: &ID2D1DCRenderTarget,
+        rect: RectF,
+        label: &str,
+        hovered: bool,
+        pal: &PanelPalette,
+    ) {
+        let bg_col = if hovered { pal.pill_hover_bg } else { pal.pill_bg };
+        if let Ok(bg) = Self::solid(rt, bg_col.hex, bg_col.alpha) {
+            rt.FillRoundedRectangle(&rounded(rect, 6.0), &bg.cast::<ID2D1Brush>().unwrap());
+        }
+        if let Ok(bd) = Self::solid(rt, pal.pill_border.hex, pal.pill_border.alpha) {
+            rt.DrawRoundedRectangle(
+                &rounded(rect, 6.0),
+                &bd.cast::<ID2D1Brush>().unwrap(),
+                pal.border_width,
+                None,
+            );
+        }
+        if let Ok(tb) = Self::solid(rt, pal.pill_text.hex, pal.pill_text.alpha) {
+            Self::draw_text(rt, label, rect, &self.fmt.f11_center, &tb.cast::<ID2D1Brush>().unwrap());
+        }
+    }
+
+    unsafe fn draw_themed_icon_square_btn(
+        &self,
+        rt: &ID2D1DCRenderTarget,
+        rect: RectF,
+        hovered: bool,
+        pal: &PanelPalette,
+    ) {
+        if hovered {
+            if let Ok(bg) = Self::solid(rt, pal.pill_hover_bg.hex, pal.pill_hover_bg.alpha) {
+                rt.FillRoundedRectangle(&rounded(rect, 7.0), &bg.cast::<ID2D1Brush>().unwrap());
+            }
+            if pal.bauhaus_index {
+                if let Ok(bd) = Self::solid(rt, pal.card_border.hex, pal.card_border.alpha) {
+                    rt.DrawRoundedRectangle(
+                        &rounded(rect, 7.0),
+                        &bd.cast::<ID2D1Brush>().unwrap(),
+                        pal.border_width,
+                        None,
+                    );
                 }
             }
         }
@@ -1770,7 +2760,32 @@ impl Renderer {
             rt.DrawRoundedRectangle(&rounded(icon_r, 11.0), &bd.cast::<ID2D1Brush>().unwrap(), 1.0, None);
         }
 
-        self.draw_app_glyph(rt, entry.glyph, icon_r, alpha);
+        if let Some(icon) = crate::apps::peek_icon(&entry.target) {
+            let inset = 7.0;
+            self.draw_icon_bitmap(
+                rt,
+                &icon,
+                RectF::new(
+                    icon_r.left + inset,
+                    icon_r.top + inset,
+                    icon_r.width() - inset * 2.0,
+                    icon_r.height() - inset * 2.0,
+                ),
+            );
+        } else if let Some(ch) = entry.name.chars().next() {
+            let letter = ch.to_uppercase().to_string();
+            if let Ok(b) = Self::solid(rt, 0xF4F7FC, 0.96 * alpha) {
+                Self::draw_text(
+                    rt,
+                    &letter,
+                    icon_r,
+                    &self.fmt.f16_bold_center,
+                    &b.cast::<ID2D1Brush>().unwrap(),
+                );
+            }
+        } else {
+            self.draw_app_glyph(rt, entry.glyph, icon_r, alpha);
+        }
 
         let label_r = RectF::new(hit_r.left, icon_r.bottom + 5.0, hit_r.width(), 18.0);
         if let Ok(lb) = Self::solid(rt, 0xD2DCEB, 0.92 * alpha) {
@@ -1902,8 +2917,8 @@ impl Renderer {
         }
     }
 
-    unsafe fn draw_clock_icon(&self, rt: &ID2D1DCRenderTarget, cx: f32, cy: f32) {
-        if let Ok(b) = Self::solid(rt, 0xA8B8CE, 0.9) {
+    unsafe fn draw_clock_icon(&self, rt: &ID2D1DCRenderTarget, cx: f32, cy: f32, hex: u32, alpha: f32) {
+        if let Ok(b) = Self::solid(rt, hex, alpha) {
             let br: ID2D1Brush = b.cast().unwrap();
             rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 5.5, radiusY: 5.5 }, &br, 1.3, None);
             rt.DrawLine(D2D_POINT_2F { x: cx, y: cy }, D2D_POINT_2F { x: cx, y: cy - 3.0 }, &br, 1.2, None);
@@ -1911,16 +2926,16 @@ impl Renderer {
         }
     }
 
-    unsafe fn draw_cal_icon(&self, rt: &ID2D1DCRenderTarget, x: f32, y: f32) {
-        if let Ok(b) = Self::solid(rt, 0xA8B8CE, 0.9) {
+    unsafe fn draw_cal_icon(&self, rt: &ID2D1DCRenderTarget, x: f32, y: f32, hex: u32, alpha: f32) {
+        if let Ok(b) = Self::solid(rt, hex, alpha) {
             let br: ID2D1Brush = b.cast().unwrap();
             rt.DrawRoundedRectangle(&rounded(RectF::new(x, y, 11.0, 11.0), 2.0), &br, 1.2, None);
             rt.DrawLine(D2D_POINT_2F { x, y: y + 3.8 }, D2D_POINT_2F { x: x + 11.0, y: y + 3.8 }, &br, 1.1, None);
         }
     }
 
-    unsafe fn draw_todo_icon(&self, rt: &ID2D1DCRenderTarget, x: f32, y: f32) {
-        if let Ok(b) = Self::solid(rt, 0xA8B8CE, 0.9) {
+    unsafe fn draw_todo_icon(&self, rt: &ID2D1DCRenderTarget, x: f32, y: f32, hex: u32, alpha: f32) {
+        if let Ok(b) = Self::solid(rt, hex, alpha) {
             let br: ID2D1Brush = b.cast().unwrap();
             rt.DrawRoundedRectangle(&rounded(RectF::new(x, y, 11.0, 11.0), 2.2), &br, 1.2, None);
             rt.DrawLine(D2D_POINT_2F { x: x + 2.5, y: y + 5.8 }, D2D_POINT_2F { x: x + 4.8, y: y + 8.2 }, &br, 1.2, None);
@@ -1964,24 +2979,24 @@ impl Renderer {
         }
     }
 
-    unsafe fn draw_gear_icon(&self, rt: &ID2D1DCRenderTarget, cx: f32, cy: f32) {
-        if let Ok(b) = Self::solid(rt, 0xA8B8CE, 0.92) {
+    unsafe fn draw_gear_icon(&self, rt: &ID2D1DCRenderTarget, cx: f32, cy: f32, hex: u32, alpha: f32) {
+        if let Ok(b) = Self::solid(rt, hex, alpha) {
             let br: ID2D1Brush = b.cast().unwrap();
             rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 5.5, radiusY: 5.5 }, &br, 1.6, None);
             rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 2.0, radiusY: 2.0 }, &br, 1.2, None);
         }
     }
 
-    unsafe fn draw_lock_icon(&self, rt: &ID2D1DCRenderTarget, cx: f32, cy: f32) {
-        if let Ok(b) = Self::solid(rt, 0xA8B8CE, 0.92) {
+    unsafe fn draw_lock_icon(&self, rt: &ID2D1DCRenderTarget, cx: f32, cy: f32, hex: u32, alpha: f32) {
+        if let Ok(b) = Self::solid(rt, hex, alpha) {
             let br: ID2D1Brush = b.cast().unwrap();
             rt.DrawRoundedRectangle(&rounded(RectF::new(cx - 5.0, cy - 1.0, 10.0, 7.5), 1.8), &br, 1.3, None);
             rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy - 3.5 }, radiusX: 3.0, radiusY: 3.0 }, &br, 1.3, None);
         }
     }
 
-    unsafe fn draw_power_icon(&self, rt: &ID2D1DCRenderTarget, cx: f32, cy: f32) {
-        if let Ok(b) = Self::solid(rt, 0xEB6B6B, 0.94) {
+    unsafe fn draw_power_icon(&self, rt: &ID2D1DCRenderTarget, cx: f32, cy: f32, hex: u32, alpha: f32) {
+        if let Ok(b) = Self::solid(rt, hex, alpha) {
             let br: ID2D1Brush = b.cast().unwrap();
             rt.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy + 0.8 }, radiusX: 5.6, radiusY: 5.6 }, &br, 1.5, None);
             rt.DrawLine(D2D_POINT_2F { x: cx, y: cy - 6.2 }, D2D_POINT_2F { x: cx, y: cy - 0.5 }, &br, 1.6, None);

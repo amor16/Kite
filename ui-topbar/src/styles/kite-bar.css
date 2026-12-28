@@ -1,0 +1,146 @@
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* 顶部胶囊主体 */
+.kite-capsule {
+  height: 68px;
+  border-radius: var(--kite-radius-capsule);
+  background: var(--kite-canvas-bg);
+  border: var(--kite-border-width) solid var(--kite-capsule-border);
+  box-shadow: var(--kite-capsule-shadow);
+  backdrop-filter: var(--kite-backdrop-blur);
+  -webkit-backdrop-filter: var(--kite-backdrop-blur);
+}
+
+/* 顶栏左侧 Logo 按钮 */
+.kite-logo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--kite-radius-btn);
+  color: var(--kite-logo-color);
+  flex-shrink: 0;
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+
+.kite-logo-btn:hover {
+  background: var(--kite-surface-hover);
+}
+
+.kite-logo-btn:active {
+  transform: scale(0.94);
+}
+
+.kite-logo-divider {
+  width: var(--kite-border-width);
+  height: 24px;
+  background: var(--kite-border-soft);
+  flex-shrink: 0;
+}
+
+:root[data-theme="bauhaus"] .kite-logo-divider {
+  background: var(--kite-border-color);
+}
+
+/* 搜索槽在 68px 胶囊里垂直居中（槽高 44px），下拉落在胶囊底边下方 10px */
+.kite-search-popover {
+  top: calc(100% + 22px);
+}
+
+/* 搜索内凹槽 */
+.kite-search-slot {
+  background: var(--kite-input-bg);
+  border: var(--kite-border-width) solid var(--kite-border-soft);
+  border-radius: var(--kite-radius-input);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+
+.kite-search-slot--focused {
+  background: var(--kite-input-focus-bg);
+  border-color: var(--kite-accent-border);
+  box-shadow: 0 0 0 1px var(--kite-accent-soft);
+}
+
+/* 键帽提示 */
+.kite-keycap {
+  background: var(--kite-keycap-bg);
+  border: var(--kite-border-width) solid var(--kite-keycap-border);
+  color: var(--kite-keycap-text);
+}
+
+/* 珊瑚红 / 朱砂红番茄钟胶囊 */
+.kite-pomo-pill {
+  background: var(--kite-pomo-pill-bg);
+  border: var(--kite-border-width) solid var(--kite-pomo-pill-border);
+  box-shadow: var(--kite-pomo-pill-shadow);
+  transition: box-shadow 180ms ease, transform 140ms ease;
+}
+
+.kite-pomo-pill--active {
+  box-shadow: var(--kite-pomo-pill-active-shadow);
+}
+
+/* 下拉悬浮微卡 */
+.kite-popover {
+  border-radius: var(--kite-radius-card);
+  background: var(--kite-popover-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  box-shadow:
+    inset 0 1px 0 var(--kite-specular-top),
+    var(--kite-shadow-popover);
+  backdrop-filter: var(--kite-backdrop-blur);
+  -webkit-backdrop-filter: var(--kite-backdrop-blur);
+}
+
+/* 番茄钟展开微卡顶部的高光边 */
+.kite-popover--coral-top {
+  border-top: 2px solid var(--kite-danger);
+}
+
+/* 圆形控制按钮 */
+.kite-control-btn {
+  background: var(--kite-control-bg);
+  border: var(--kite-border-width) solid var(--kite-border-soft);
+  color: var(--kite-control-text);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.kite-control-btn:hover {
+  background: var(--kite-control-hover);
+  border-color: var(--kite-border-color);
+}
+
+.kite-control-btn:active {
+  transform: scale(0.92);
+}
+
+/* 刻度进度条底纹 */
+.kite-tick-track {
+  background:
+    repeating-linear-gradient(
+      to right,
+      var(--kite-tick-line) 0px,
+      var(--kite-tick-line) 1px,
+      transparent 1px,
+      transparent 10px
+    ),
+    var(--kite-tick-track-bg);
+}
+
+/* 等宽数字防抖 */
+.kite-tabular {
+  font-variant-numeric: tabular-nums;
+}

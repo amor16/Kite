@@ -6,12 +6,65 @@ use windows::Win32::Foundation::SYSTEMTIME;
 use crate::tray::collect_running_apps;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
+/// 界面主题（与前端 ResolvedTheme 对齐）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThemeKind {
+    Dark,
+    Light,
+    Bauhaus,
+}
+
+impl ThemeKind {
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "light" => Self::Light,
+            "bauhaus" => Self::Bauhaus,
+            _ => Self::Dark,
+        }
+    }
+}
+
+/// 界面语言（与前端 ResolvedLocale 对齐）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LocaleKind {
+    ZhCn,
+    En,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetUserDefaultUILanguage() -> u16;
+}
+
+impl LocaleKind {
+    /// 读取 Windows 当前用户的系统 UI 语言：中文返回 `ZhCn`，其他语言默认返回 `En`。
+    pub fn system_default() -> Self {
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        const LANG_CHINESE: u16 = 0x0004;
+        if (lang_id & 0x03ff) == LANG_CHINESE {
+            Self::ZhCn
+        } else {
+            Self::En
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "zh-CN" | "zh" => Self::ZhCn,
+            "en" => Self::En,
+            _ => Self::system_default(),
+        }
+    }
+}
+
 /// 当前聚焦的文本输入区域
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ActiveInput {
     None,
     Search,
     NewTodo,
+    GroupName,
+    PickerSearch,
 }
 
 /// 右侧主区域页签
@@ -19,6 +72,14 @@ pub enum ActiveInput {
 pub enum RightTab {
     Pinned,
     AllApps,
+}
+
+/// 「全部应用」筛选
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AllAppFilter {
+    All,
+    Recent,
+    System,
 }
 
 /// 界面可交互命中目标
@@ -39,12 +100,70 @@ pub enum HitTarget {
     NewGroupBtn,
     GroupSettingsBtn,
     AppItem(usize, usize), // (group_idx, item_idx)
-    AllAppItem(usize),     // 全部应用视图下的扁平索引
+    FilterChip(AllAppFilter),
+    AllAppSort,
+    AllAppRow(usize),
+    AllAppPin(usize),
+    AllAppLetter(u8), // 0..=25 为 A-Z，26 为 '#'
     TrayItem(usize),
+    TrayScrollPrev,
+    TrayScrollNext,
     FooterUser,
+    FooterWidgets,
     FooterSettings,
     FooterLock,
     FooterPower,
+    LoosePin(usize),
+    DraftName,
+    DraftAdd,
+    SaveGroup,
+    CancelGroup,
+    PickerSearch,
+    PickerRow(usize),
+    PickerConfirm,
+    PickerCancel,
+    PickerDismiss,
+    PickerChrome,
+}
+
+/// 长按拖动时，松手落点
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DragSpot {
+    Outside,
+    Loose,
+    Group(usize),
+    Draft,
+}
+
+/// 从「全部应用」拖出来的图标
+pub struct DragGhost {
+    pub app_index: usize,
+    pub x: f32,
+    pub y: f32,
+    pub spot: DragSpot,
+}
+
+/// 固定分区前端提交的一个分组
+pub struct PinLayoutGroup {
+    pub name: String,
+    pub icon: Option<String>,
+    pub apps: Vec<PinLayoutApp>,
+}
+
+pub struct PinLayoutApp {
+    pub key: String,
+    pub name: String,
+    pub path: String,
+}
+
+/// 正在新建、尚未保存的分组
+#[derive(Clone)]
+pub struct GroupDraft {
+    pub name: String,
+    pub checked: Vec<String>,
+    pub picker_open: bool,
+    pub picker_query: String,
+    pub picker_scroll: f32,
 }
 
 /// 单条待办事项
@@ -73,12 +192,14 @@ pub struct MilestoneBadge {
 pub struct DayCell {
     pub day_num: u16,
     pub week_label: &'static str,
+    pub week_label_en: &'static str,
     pub is_today: bool,
     pub has_event: bool,
 }
 
 /// 应用图标预设风格
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub enum IconGlyph {
     Vscode,
     Rust,
@@ -118,7 +239,8 @@ pub struct AppEntry {
 #[derive(Clone)]
 pub struct AppGroup {
     pub title: String,
-    pub col: usize, // 0, 1, 2 三列瀑布流布局
+    #[allow(dead_code)]
+    pub col: usize, // 瀑布流不再按这个字段分列，保留给存档兼容
     pub cols_per_row: usize,
     pub icon_kind: GroupIconKind,
     pub items: Vec<AppEntry>,
@@ -163,29 +285,45 @@ pub struct AppState {
     pub right_tab: RightTab,
     pub app_groups: Vec<AppGroup>,
 
+    // 全部应用（开始菜单扫描）
+    pub all_filter: AllAppFilter,
+    pub all_sort_az: bool,
+    pub all_scroll: f32,
+    pub apps_ready: bool,
+    pub installed_apps: Vec<crate::apps::InstalledApp>,
+    pub start_pins: Vec<crate::pins::StartPin>,
+    pub pin_groups: Vec<crate::pins::PinGroup>,
+    pub loose_pins: Vec<AppEntry>,
+    pub pins_ready: bool,
+    /// 已有 Kite 自己的固定存档，或首次导入已完成
+    pub pins_imported: bool,
+    pub pin_scroll: f32,
+    pub draft: Option<GroupDraft>,
+    pub drag: Option<DragGhost>,
+
     // 最小化列表（底栏）
     pub username: String,
     pub running_apps: Vec<crate::tray::RunningAppIcon>,
+    pub tray_scroll: usize,
     pub flash_phase: bool,
 
     // 交互态
     pub hover_topbar: Option<HitTarget>,
     pub hover_panel: Option<HitTarget>,
     pub toast: Option<(String, Instant)>,
+
+    // 外观主题与语言偏好
+    pub theme: ThemeKind,
+    pub locale: LocaleKind,
+    /// 当前主面板逻辑宽度（随左右停靠大窗口向外扩展）
+    pub panel_width: f32,
+    /// 左下角「组件」快速启动收纳胶囊是否打开
+    pub widget_launcher_open: bool,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users".to_string());
         let username = std::env::var("USERNAME").unwrap_or_else(|_| "User".to_string());
-
-        let docs_dir = format!("{}\\Documents", user_profile);
-        let downloads_dir = format!("{}\\Downloads", user_profile);
-        let code_dir = if std::path::Path::new("D:\\02_Code").exists() {
-            "D:\\02_Code".to_string()
-        } else {
-            user_profile.clone()
-        };
 
         let mut state = Self {
             active_input: ActiveInput::Search,
@@ -248,224 +386,43 @@ impl AppState {
             ],
 
             right_tab: RightTab::Pinned,
-            app_groups: vec![
-                // 列 0
-                AppGroup {
-                    title: "开发工具".to_string(),
-                    col: 0,
-                    cols_per_row: 2,
-                    icon_kind: GroupIconKind::Code,
-                    items: vec![
-                        AppEntry {
-                            name: "Visual Studio Code".to_string(),
-                            glyph: IconGlyph::Vscode,
-                            bg_top: 0x203248,
-                            bg_bottom: 0x162233,
-                            target: "code".to_string(),
-                        },
-                        AppEntry {
-                            name: "Rust".to_string(),
-                            glyph: IconGlyph::Rust,
-                            bg_top: 0x3D2E25,
-                            bg_bottom: 0x241B16,
-                            target: "https://www.rust-lang.org".to_string(),
-                        },
-                        AppEntry {
-                            name: "Windows Terminal".to_string(),
-                            glyph: IconGlyph::Terminal,
-                            bg_top: 0x2D333B,
-                            bg_bottom: 0x1D2127,
-                            target: "wt.exe".to_string(),
-                        },
-                        AppEntry {
-                            name: "GitKraken".to_string(),
-                            glyph: IconGlyph::GitKraken,
-                            bg_top: 0x253844,
-                            bg_bottom: 0x19252E,
-                            target: "https://www.gitkraken.com".to_string(),
-                        },
-                        AppEntry {
-                            name: "GitHub".to_string(),
-                            glyph: IconGlyph::GitHub,
-                            bg_top: 0x282E38,
-                            bg_bottom: 0x181C22,
-                            target: "https://github.com".to_string(),
-                        },
-                        AppEntry {
-                            name: "Cursor".to_string(),
-                            glyph: IconGlyph::Cursor,
-                            bg_top: 0x2B303A,
-                            bg_bottom: 0x1B1F26,
-                            target: "cursor".to_string(),
-                        },
-                    ],
-                },
-                AppGroup {
-                    title: "常用目录".to_string(),
-                    col: 0,
-                    cols_per_row: 3,
-                    icon_kind: GroupIconKind::Folder,
-                    items: vec![
-                        AppEntry {
-                            name: "文档".to_string(),
-                            glyph: IconGlyph::FolderBlue,
-                            bg_top: 0x2A3B52,
-                            bg_bottom: 0x1C2738,
-                            target: docs_dir,
-                        },
-                        AppEntry {
-                            name: "下载".to_string(),
-                            glyph: IconGlyph::FolderGreen,
-                            bg_top: 0x1D4A48,
-                            bg_bottom: 0x143332,
-                            target: downloads_dir,
-                        },
-                        AppEntry {
-                            name: "代码库".to_string(),
-                            glyph: IconGlyph::FolderYellow,
-                            bg_top: 0x4E4226,
-                            bg_bottom: 0x332B19,
-                            target: code_dir,
-                        },
-                    ],
-                },
-                // 列 1
-                AppGroup {
-                    title: "AI 助手".to_string(),
-                    col: 1,
-                    cols_per_row: 2,
-                    icon_kind: GroupIconKind::Bot,
-                    items: vec![
-                        AppEntry {
-                            name: "ChatGPT".to_string(),
-                            glyph: IconGlyph::ChatGpt,
-                            bg_top: 0x27403B,
-                            bg_bottom: 0x192B27,
-                            target: "https://chatgpt.com".to_string(),
-                        },
-                        AppEntry {
-                            name: "Claude".to_string(),
-                            glyph: IconGlyph::Claude,
-                            bg_top: 0xB8734B,
-                            bg_bottom: 0x8F5333,
-                            target: "https://claude.ai".to_string(),
-                        },
-                    ],
-                },
-                AppGroup {
-                    title: "日常沟通".to_string(),
-                    col: 1,
-                    cols_per_row: 2,
-                    icon_kind: GroupIconKind::Chat,
-                    items: vec![
-                        AppEntry {
-                            name: "微信".to_string(),
-                            glyph: IconGlyph::WeChat,
-                            bg_top: 0x2BC468,
-                            bg_bottom: 0x1A944C,
-                            target: "WeChat.exe".to_string(),
-                        },
-                        AppEntry {
-                            name: "Slack".to_string(),
-                            glyph: IconGlyph::Slack,
-                            bg_top: 0xFFFFFF,
-                            bg_bottom: 0xEAEFF6,
-                            target: "https://app.slack.com".to_string(),
-                        },
-                        AppEntry {
-                            name: "Discord".to_string(),
-                            glyph: IconGlyph::Discord,
-                            bg_top: 0x6775F5,
-                            bg_bottom: 0x4B57D4,
-                            target: "https://discord.com/app".to_string(),
-                        },
-                        AppEntry {
-                            name: "飞书".to_string(),
-                            glyph: IconGlyph::Feishu,
-                            bg_top: 0xEFF4FC,
-                            bg_bottom: 0xDCE8F8,
-                            target: "https://www.feishu.cn".to_string(),
-                        },
-                    ],
-                },
-                // 列 2
-                AppGroup {
-                    title: "效率办公".to_string(),
-                    col: 2,
-                    cols_per_row: 2,
-                    icon_kind: GroupIconKind::Briefcase,
-                    items: vec![
-                        AppEntry {
-                            name: "Notion".to_string(),
-                            glyph: IconGlyph::Notion,
-                            bg_top: 0x353942,
-                            bg_bottom: 0x22252C,
-                            target: "https://www.notion.so".to_string(),
-                        },
-                        AppEntry {
-                            name: "Obsidian".to_string(),
-                            glyph: IconGlyph::Obsidian,
-                            bg_top: 0x382D50,
-                            bg_bottom: 0x241D36,
-                            target: "https://obsidian.md".to_string(),
-                        },
-                        AppEntry {
-                            name: "Figma".to_string(),
-                            glyph: IconGlyph::Figma,
-                            bg_top: 0x2E313B,
-                            bg_bottom: 0x1D1F27,
-                            target: "https://www.figma.com".to_string(),
-                        },
-                        AppEntry {
-                            name: "Arc".to_string(),
-                            glyph: IconGlyph::Arc,
-                            bg_top: 0x4A3A59,
-                            bg_bottom: 0x2B2336,
-                            target: "https://arc.net".to_string(),
-                        },
-                        AppEntry {
-                            name: "Todoist".to_string(),
-                            glyph: IconGlyph::Todoist,
-                            bg_top: 0xDE4B3A,
-                            bg_bottom: 0xB83225,
-                            target: "https://todoist.com".to_string(),
-                        },
-                    ],
-                },
-                AppGroup {
-                    title: "媒体娱乐".to_string(),
-                    col: 2,
-                    cols_per_row: 2,
-                    icon_kind: GroupIconKind::Music,
-                    items: vec![
-                        AppEntry {
-                            name: "Bilibili".to_string(),
-                            glyph: IconGlyph::Bilibili,
-                            bg_top: 0xFB7299,
-                            bg_bottom: 0xDB4E76,
-                            target: "https://www.bilibili.com".to_string(),
-                        },
-                        AppEntry {
-                            name: "Spotify".to_string(),
-                            glyph: IconGlyph::Spotify,
-                            bg_top: 0x24C85F,
-                            bg_bottom: 0x189A46,
-                            target: "https://open.spotify.com".to_string(),
-                        },
-                    ],
-                },
-            ],
+            all_filter: AllAppFilter::All,
+            all_sort_az: true,
+            all_scroll: 0.0,
+            apps_ready: false,
+            installed_apps: Vec::new(),
+            start_pins: Vec::new(),
+            pin_groups: crate::pins::load_groups(),
+            loose_pins: Vec::new(),
+            pins_ready: false,
+            pins_imported: false,
+            pin_scroll: 0.0,
+            draft: None,
+            drag: None,
+            app_groups: Vec::new(),
 
-            username,
+                        username,
             running_apps: Vec::new(),
+            tray_scroll: 0,
             flash_phase: false,
 
             hover_topbar: None,
             hover_panel: None,
             toast: None,
+
+            theme: ThemeKind::Dark,
+            locale: LocaleKind::system_default(),
+            panel_width: crate::layout::PANEL_W,
+            widget_launcher_open: false,
         };
 
         state.refresh_clock_and_calendar();
+        if let Some(pins) = crate::pins::load_pins() {
+            state.start_pins = pins;
+            state.pins_ready = true;
+            state.pins_imported = true;
+            state.rebuild_pinned_view();
+        }
         state
     }
 
@@ -496,6 +453,7 @@ impl AppState {
         self.time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
 
         const WEEK_CN: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+        const WEEK_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
         // SYSTEMTIME.wDayOfWeek: 0=周日, 1=周一..6=周六 -> 转为 0=周一..6=周日
         let wd_mon0 = ((st.wDayOfWeek + 6) % 7) as usize;
         self.date_str = format!("{}月{}日 {}", st.wMonth, st.wDay, WEEK_CN[wd_mon0]);
@@ -530,6 +488,7 @@ impl AppState {
                 self.week_days.push(DayCell {
                     day_num: d as u16,
                     week_label: WEEK_CN[i],
+                    week_label_en: WEEK_EN[i],
                     is_today: i == wd_mon0,
                     has_event: i == wd_mon0 || i == 4,
                 });
@@ -602,15 +561,471 @@ impl AppState {
         self.toast = Some((msg.into(), Instant::now()));
     }
 
-    pub fn all_apps_flat(&self) -> Vec<(usize, usize, &AppEntry)> {
-        let q = self.search_text.trim().to_lowercase();
-        let mut out = Vec::new();
-        for (gi, g) in self.app_groups.iter().enumerate() {
-            for (ii, item) in g.items.iter().enumerate() {
-                if q.is_empty() || item.name.to_lowercase().contains(&q) {
-                    out.push((gi, ii, item));
+    pub fn is_pinned(&self, lnk: &str) -> bool {
+        let key = crate::pins::lnk_key(lnk);
+        self.start_pins.iter().any(|p| p.key == key)
+    }
+
+    /// 首次从系统开始菜单导入的固定列表。已经有存档时忽略。
+    pub fn apply_initial_pins(&mut self, mut incoming: Vec<crate::pins::StartPin>) {
+        if self.pins_imported {
+            return;
+        }
+        for pin in &self.start_pins {
+            if !incoming.iter().any(|p| p.key == pin.key) {
+                incoming.push(pin.clone());
+            }
+        }
+        self.pins_imported = true;
+        crate::pins::save_pins(&incoming);
+        let known: std::collections::HashSet<&str> =
+            incoming.iter().map(|p| p.key.as_str()).collect();
+        for group in &mut self.pin_groups {
+            group.members.retain(|k| known.contains(k.as_str()));
+        }
+        self.start_pins = incoming;
+        self.pins_ready = true;
+        crate::pins::save_groups(&self.pin_groups);
+        self.rebuild_pinned_view();
+        self.clamp_pin_scroll();
+    }
+
+    /// 固定到 Kite：只写 Kite 自己的存档。返回是否新加了固定项。
+    pub fn add_kite_pin(&mut self, key: &str, name: &str, target: &str) -> bool {
+        if self.start_pins.iter().any(|p| p.key == key) {
+            return false;
+        }
+        self.start_pins.push(crate::pins::StartPin {
+            key: key.to_string(),
+            name: name.to_string(),
+            target: target.to_string(),
+        });
+        self.persist_pins();
+        self.pins_ready = true;
+        true
+    }
+
+    /// 首次导入完成前先只留在内存，导入时会合并进去，避免提前生成存档导致下次启动跳过导入。
+    fn persist_pins(&self) {
+        if self.pins_imported {
+            crate::pins::save_pins(&self.start_pins);
+        }
+    }
+
+    /// 前端提交的应用逐个固定。返回新加的数量。
+    pub fn pin_apps(&mut self, apps: &[PinLayoutApp]) -> usize {
+        let mut added = 0;
+        for app in apps {
+            let path = app.path.trim();
+            if path.is_empty() {
+                continue;
+            }
+            let key = if app.key.is_empty() {
+                crate::pins::key_for_target(path)
+            } else {
+                app.key.clone()
+            };
+            if self.add_kite_pin(&key, &app.name, path) {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.rebuild_pinned_view();
+            self.clamp_pin_scroll();
+        }
+        added
+    }
+
+    /// 用固定分区前端整理好的分组整体替换存档；没进任何分组的固定项自然落回固定列表。
+    /// 分组里出现的未固定应用会固定到 Kite。
+    pub fn apply_pinned_layout(&mut self, groups: Vec<PinLayoutGroup>) {
+        let mut seen = std::collections::HashSet::new();
+        let mut next = Vec::with_capacity(groups.len());
+        for group in groups {
+            let mut members = Vec::new();
+            for app in group.apps {
+                let key = if self.start_pins.iter().any(|p| p.key == app.key) {
+                    app.key
+                } else {
+                    let path = app.path.trim();
+                    if path.is_empty() {
+                        continue;
+                    }
+                    let key = crate::pins::key_for_target(path);
+                    self.add_kite_pin(&key, &app.name, path);
+                    key
+                };
+                if seen.insert(key.clone()) {
+                    members.push(key);
                 }
             }
+            let name: String = group
+                .name
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let name = name.trim();
+            next.push(crate::pins::PinGroup {
+                name: if name.is_empty() {
+                    "未命名分组".to_string()
+                } else {
+                    name.to_string()
+                },
+                icon: group.icon.filter(|i| icon_kind_from_key(i).is_some()),
+                members,
+            });
+        }
+        self.pin_groups = next;
+        crate::pins::save_groups(&self.pin_groups);
+        self.rebuild_pinned_view();
+        self.clamp_pin_scroll();
+    }
+
+    /// 批量取消固定，只改 Kite 自己的存档。
+    pub fn unpin_keys(&mut self, keys: &[String]) {
+        let before = self.start_pins.len();
+        self.start_pins.retain(|p| !keys.contains(&p.key));
+        let removed = before - self.start_pins.len();
+        if removed == 0 {
+            return;
+        }
+        self.persist_pins();
+        for group in &mut self.pin_groups {
+            group.members.retain(|m| !keys.contains(m));
+        }
+        crate::pins::save_groups(&self.pin_groups);
+        self.rebuild_pinned_view();
+        self.clamp_pin_scroll();
+        self.show_toast(format!("已取消固定 {removed} 个应用"));
+    }
+
+    /// 把快捷方式放进分组、瀑布流，或正在编辑的新分组；还没固定的会固定到 Kite。
+    pub fn place_lnk(&mut self, lnk: &str, name: &str, spot: DragSpot) {
+        if spot == DragSpot::Outside {
+            return;
+        }
+        let key = crate::pins::lnk_key(lnk);
+        self.add_kite_pin(&key, name, lnk);
+        match spot {
+            DragSpot::Group(idx) => {
+                let title = self
+                    .pin_groups
+                    .get(idx)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| "分组".to_string());
+                for (gi, group) in self.pin_groups.iter_mut().enumerate() {
+                    group.members.retain(|m| m != &key);
+                    if gi == idx {
+                        group.members.push(key.clone());
+                    }
+                }
+                self.show_toast(format!("已放入「{title}」"));
+            }
+            DragSpot::Draft => {
+                if let Some(draft) = &mut self.draft {
+                    if !draft.checked.iter().any(|k| k == &key) {
+                        draft.checked.push(key.clone());
+                    }
+                    let count = draft.checked.len();
+                    self.show_toast(format!("已加入新分组，共 {count} 个"));
+                }
+            }
+            DragSpot::Loose => {
+                for group in &mut self.pin_groups {
+                    group.members.retain(|m| m != &key);
+                }
+                self.show_toast(format!("已放在固定页「{name}」"));
+            }
+            DragSpot::Outside => {}
+        }
+        crate::pins::save_groups(&self.pin_groups);
+        self.rebuild_pinned_view();
+    }
+
+    pub fn begin_draft(&mut self) {
+        if self.draft.is_none() {
+            self.draft = Some(GroupDraft {
+                name: String::new(),
+                checked: Vec::new(),
+                picker_open: false,
+                picker_query: String::new(),
+                picker_scroll: 0.0,
+            });
+        }
+        self.right_tab = RightTab::Pinned;
+        self.active_input = ActiveInput::GroupName;
+        self.caret_visible = true;
+        self.pin_scroll = 1.0e6;
+        self.clamp_pin_scroll();
+    }
+
+    pub fn open_draft_picker(&mut self) {
+        let Some(draft) = &mut self.draft else {
+            return;
+        };
+        if draft.name.trim().is_empty() {
+            self.show_toast("先写下分组名称");
+            self.active_input = ActiveInput::GroupName;
+            return;
+        }
+        draft.picker_open = true;
+        self.active_input = ActiveInput::PickerSearch;
+        self.caret_visible = true;
+    }
+
+    pub fn close_draft_picker(&mut self) {
+        if let Some(draft) = &mut self.draft {
+            draft.picker_open = false;
+        }
+        self.active_input = ActiveInput::GroupName;
+    }
+
+    pub fn toggle_draft_check(&mut self, app_index: usize) {
+        let Some(app) = self.installed_apps.get(app_index) else {
+            return;
+        };
+        let key = crate::pins::lnk_key(&app.lnk_path);
+        let Some(draft) = &mut self.draft else {
+            return;
+        };
+        if let Some(pos) = draft.checked.iter().position(|k| k == &key) {
+            draft.checked.remove(pos);
+        } else {
+            draft.checked.push(key);
+        }
+    }
+
+    /// 保存新分组；勾选但还没固定的应用会固定到 Kite。
+    pub fn commit_draft(&mut self) {
+        let Some(draft) = self.draft.clone() else {
+            return;
+        };
+        let name = draft.name.trim();
+        if name.is_empty() {
+            self.show_toast("先写下分组名称");
+            self.active_input = ActiveInput::GroupName;
+            return;
+        }
+        if self.pin_groups.iter().any(|g| g.name == name) {
+            self.show_toast("已经有同名分组");
+            return;
+        }
+        let mut members = Vec::new();
+        for key in &draft.checked {
+            for group in &mut self.pin_groups {
+                group.members.retain(|m| m != key);
+            }
+            members.push(key.clone());
+            if self.start_pins.iter().any(|p| &p.key == key) {
+                continue;
+            }
+            if let Some((app_name, lnk)) = self
+                .installed_apps
+                .iter()
+                .find(|a| &crate::pins::lnk_key(&a.lnk_path) == key)
+                .map(|a| (a.name.clone(), a.lnk_path.clone()))
+            {
+                self.add_kite_pin(key, &app_name, &lnk);
+            }
+        }
+        self.pin_groups.push(crate::pins::PinGroup {
+            name: name.to_string(),
+            icon: None,
+            members,
+        });
+        self.draft = None;
+        self.active_input = ActiveInput::Search;
+        crate::pins::save_groups(&self.pin_groups);
+        self.rebuild_pinned_view();
+        self.pin_scroll = 0.0;
+        self.show_toast(format!("已添加分组「{name}」"));
+    }
+
+    pub fn cancel_draft(&mut self) {
+        self.draft = None;
+        self.active_input = ActiveInput::Search;
+    }
+
+    pub fn clamp_pin_scroll(&mut self) {
+        let max = crate::layout::compute_panel_layout(self).pin_max_scroll;
+        self.pin_scroll = self.pin_scroll.clamp(0.0, max);
+    }
+
+    fn rebuild_pinned_view(&mut self) {
+        if !self.pins_ready {
+            self.app_groups.clear();
+            self.loose_pins.clear();
+            return;
+        }
+        let grouped: std::collections::HashSet<&str> = self
+            .pin_groups
+            .iter()
+            .flat_map(|g| g.members.iter().map(String::as_str))
+            .collect();
+        self.loose_pins = self
+            .start_pins
+            .iter()
+            .filter(|p| !grouped.contains(p.key.as_str()))
+            .map(|p| self.entry_for_pin(p))
+            .collect();
+        self.app_groups = self
+            .pin_groups
+            .iter()
+            .enumerate()
+            .map(|(i, group)| {
+                let items = group
+                    .members
+                    .iter()
+                    .filter_map(|k| self.start_pins.iter().find(|p| &p.key == k))
+                    .map(|p| self.entry_for_pin(p))
+                    .collect();
+                AppGroup {
+                    title: group.name.clone(),
+                    col: i % 3,
+                    cols_per_row: 2,
+                    icon_kind: group
+                        .icon
+                        .as_deref()
+                        .and_then(icon_kind_from_key)
+                        .unwrap_or_else(|| group_kind(i)),
+                    items,
+                }
+            })
+            .collect();
+    }
+
+    fn entry_for_pin(&self, pin: &crate::pins::StartPin) -> AppEntry {
+        let name = self
+            .installed_apps
+            .iter()
+            .find(|a| crate::pins::lnk_key(&a.lnk_path) == pin.key)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| pin.name.clone());
+        AppEntry {
+            name,
+            glyph: IconGlyph::Cursor,
+            bg_top: 0x2C3544,
+            bg_bottom: 0x1A212C,
+            target: pin.target.clone(),
+        }
+    }
+
+    /// 当前筛选 + 搜索 + 排序后的已安装应用下标
+    pub fn visible_installed_indices(&self) -> Vec<usize> {
+        let q = self.search_text.trim().to_lowercase();
+        let mut v: Vec<usize> = self
+            .installed_apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| {
+                let pass = match self.all_filter {
+                    AllAppFilter::All => true,
+                    AllAppFilter::Recent => app.recent,
+                    AllAppFilter::System => app.system,
+                };
+                if !pass {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                app.name.to_lowercase().contains(&q)
+                    || app.sort_key.contains(&q)
+                    || app.target.to_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        v.sort_by(|&a, &b| {
+            let ea = &self.installed_apps[a];
+            let eb = &self.installed_apps[b];
+            let ord = crate::apps::section_rank(ea.section)
+                .cmp(&crate::apps::section_rank(eb.section))
+                .then(ea.sort_key.cmp(&eb.sort_key))
+                .then(ea.name.to_lowercase().cmp(&eb.name.to_lowercase()));
+            if self.all_sort_az {
+                ord
+            } else {
+                ord.reverse()
+            }
+        });
+        v
+    }
+
+    pub fn install_scanned_apps(&mut self, apps: Vec<crate::apps::InstalledApp>) -> bool {
+        let changed = !self.apps_ready || self.installed_apps != apps;
+        self.installed_apps = apps;
+        self.apps_ready = true;
+        if changed {
+            self.rebuild_pinned_view();
+        }
+        changed
+    }
+
+    pub fn toggle_pin(&mut self, idx: usize) {
+        let Some(app) = self.installed_apps.get(idx) else {
+            return;
+        };
+        let path = app.lnk_path.clone();
+        let name = app.name.clone();
+        let key = crate::pins::lnk_key(&path);
+        if self.start_pins.iter().any(|p| p.key == key) {
+            self.unpin_keys(&[key]);
+            return;
+        }
+        self.add_kite_pin(&key, &name, &path);
+        self.rebuild_pinned_view();
+        self.show_toast(format!("已固定「{name}」"));
+    }
+
+    /// 当前视口里还没缓存图标的快捷方式。提取必须发生在 UI RefCell 借用之外。
+    pub fn icon_paths_for_viewport(&self, budget: usize) -> Vec<String> {
+        if budget == 0 {
+            return Vec::new();
+        }
+        let layout = crate::layout::compute_panel_layout(self);
+        let mut out = Vec::new();
+        let push_target = |out: &mut Vec<String>, target: &str| {
+            if out.len() >= budget || !is_icon_file(target) {
+                return;
+            }
+            if !crate::apps::icon_is_cached(target) {
+                out.push(target.to_string());
+            }
+        };
+        if self.right_tab == RightTab::Pinned {
+            for tile in &layout.loose_tiles {
+                if let Some(entry) = self.loose_pins.get(tile.index) {
+                    push_target(&mut out, &entry.target);
+                }
+            }
+            for group in &layout.pinned_groups {
+                let Some(g) = self.app_groups.get(group.group_idx) else {
+                    continue;
+                };
+                for (ii, _, _) in &group.items {
+                    if let Some(entry) = g.items.get(*ii) {
+                        push_target(&mut out, &entry.target);
+                    }
+                }
+            }
+            return out;
+        }
+        if !self.apps_ready {
+            return Vec::new();
+        }
+        for row in &layout.all_rows {
+            if out.len() >= budget {
+                break;
+            }
+            if row.row.bottom < layout.all_viewport.top - 8.0
+                || row.row.top > layout.all_viewport.bottom + 40.0
+            {
+                continue;
+            }
+            let Some(app) = self.installed_apps.get(row.app_index) else {
+                continue;
+            };
+            push_target(&mut out, &app.lnk_path);
         }
         out
     }
@@ -652,3 +1067,32 @@ fn civil_from_days(z: i64) -> (i32, u32, u32) {
 
 #[allow(dead_code)]
 fn _assert_systemtime_used(_: SYSTEMTIME) {}
+
+fn is_icon_file(target: &str) -> bool {
+    let lower = target.to_lowercase();
+    lower.ends_with(".lnk") || lower.ends_with(".exe")
+}
+
+pub fn icon_kind_from_key(key: &str) -> Option<GroupIconKind> {
+    Some(match key {
+        "code" => GroupIconKind::Code,
+        "bot" => GroupIconKind::Bot,
+        "message" => GroupIconKind::Chat,
+        "briefcase" => GroupIconKind::Briefcase,
+        "gamepad" => GroupIconKind::Music,
+        "folder" | "grid" => GroupIconKind::Folder,
+        _ => return None,
+    })
+}
+
+fn group_kind(index: usize) -> GroupIconKind {
+    const KINDS: [GroupIconKind; 6] = [
+        GroupIconKind::Code,
+        GroupIconKind::Bot,
+        GroupIconKind::Chat,
+        GroupIconKind::Briefcase,
+        GroupIconKind::Music,
+        GroupIconKind::Folder,
+    ];
+    KINDS[index % KINDS.len()]
+}

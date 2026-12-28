@@ -291,6 +291,18 @@ unsafe fn process_tray_payload(payload: &[u8]) {
     };
     let state = read_u32_le(payload, 288).unwrap_or(0);
     let state_mask = read_u32_le(payload, 292).unwrap_or(0);
+    // NIF_INFO (0x10): szInfo (offset 296, 512 bytes) 与 szInfoTitle (offset 812, 128 bytes)
+    let (info_title, info_body) = if (flags & 0x10) != 0 && payload.len() >= 808 {
+        let body = read_utf16_str(payload, 296, 512);
+        let title = if payload.len() >= 940 {
+            read_utf16_str(payload, 812, 128)
+        } else {
+            String::new()
+        };
+        (title, body)
+    } else {
+        (String::new(), String::new())
+    };
     let version = read_u32_le(payload, 808).unwrap_or(0);
     let guid = if (flags & NIF_GUID.0) != 0 {
         read_u128_le(payload, 944).filter(|&g| g != 0)
@@ -359,6 +371,7 @@ unsafe fn process_tray_payload(payload: &[u8]) {
     let mut logged_cb = 0u32;
     let mut logged_ver = 0u32;
     let mut logged_tip = String::new();
+    let mut notif_candidate: Option<crate::notify_toast::IncomingNotification> = None;
 
     if let Ok(mut map) = store().lock() {
         // 先查找是否已存在对应项（先按 primary_key，再按 hwnd+uid）
@@ -419,6 +432,7 @@ unsafe fn process_tray_payload(payload: &[u8]) {
         if (flags & NIF_SHOWTIP.0) != 0 {
             item.show_tip = true;
         }
+        let was_flashing = item.is_flashing;
         if let Some(ic) = extracted_icon {
             let fp = icon_fingerprint(&ic);
             item.icon = Some(ic);
@@ -431,9 +445,65 @@ unsafe fn process_tray_payload(payload: &[u8]) {
         // 超过窗口期无「双图标交替」脉冲则自然退出闪烁（不受 tip 刷新拖累）
         decay_icon_flash(item, now);
 
+        let friendly_name = {
+            let first_line = item.tip.lines().next().unwrap_or("").trim();
+            if !first_line.is_empty() {
+                first_line.to_string()
+            } else {
+                std::path::Path::new(&item.exe_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("后台应用")
+                    .to_string()
+            }
+        };
+        let app_key = if !item.exe_path.is_empty() {
+            item.exe_path.to_lowercase()
+        } else {
+            friendly_name.to_lowercase()
+        };
+
+        if !info_body.is_empty() || !info_title.is_empty() {
+            let preview = match (info_title.is_empty(), info_body.is_empty()) {
+                (false, false) => format!("{info_title} · {info_body}"),
+                (false, true) => info_title.clone(),
+                (true, false) => info_body.clone(),
+                (true, true) => String::new(),
+            };
+            if !preview.is_empty() {
+                notif_candidate = Some(crate::notify_toast::IncomingNotification {
+                    app_key,
+                    app_name: friendly_name,
+                    preview,
+                    pid: Some(pid),
+                    icon: item.icon.clone(),
+                    tray_app: None,
+                });
+            }
+        } else if !was_flashing
+            && item.is_flashing
+            && crate::notify_toast::should_emit_flash_toast(&app_key)
+        {
+            notif_candidate = Some(crate::notify_toast::IncomingNotification {
+                app_key,
+                app_name: friendly_name,
+                preview: "收到新消息".to_string(),
+                pid: Some(pid),
+                icon: item.icon.clone(),
+                tray_app: None,
+            });
+        }
+
         logged_cb = item.callback_msg;
         logged_ver = item.version;
         logged_tip = item.tip.clone();
+    }
+
+    if let Some(notif) = notif_candidate {
+        let panel = UI_PANEL_HWND.load(Ordering::Relaxed);
+        if panel != 0 {
+            crate::notify_toast::enqueue_notification(panel, notif);
+        }
     }
 
     if is_new_add || dw_msg == NIM_SETVERSION.0 {

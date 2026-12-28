@@ -1,71 +1,178 @@
+<div align="center">
+
 # Kite
 
-一个替代 Windows `Win+S` 的轻量启动面板。按 `Win+S` 弹出，不惊动系统原生搜索，也不带出开始菜单。
+**A lightweight, non-intrusive launcher & Dynamic Island widget hub for Windows.**
 
-## 名字
+**English** · [简体中文](./README.zh-CN.md)
 
-原名 **Halo**，因为 GitHub 上已有多个同名项目，改用 **Kite**。
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)](https://github.com/amor16/Kite)
+[![Stack](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Win32%20%2B%20WebView2-dea584?style=flat-square)](https://github.com/amor16/Kite)
+[![Release](https://img.shields.io/badge/Release-v0.1.0-10b981?style=flat-square)](https://github.com/amor16/Kite/releases)
 
-选 Kite 的理由很直白：风筝是"一根细线牵着、贴着桌面飞"的东西——正好是这个工具的形态。一个一百多 KB 的常驻小进程，牵着一堆快捷方式，按一下就飞出来。
+</div>
 
-## 现状
+---
 
-**外壳已验证通过：Win+S 可被完整接管。**
+**Kite** replaces Windows `Win+S` (and optionally the Start Menu) with a fast, modular desktop overlay—without ever injecting into `explorer.exe` or patching system shells. Press `Win+S` and it glides out; exit Kite and Windows immediately returns to its exact native behavior.
 
-| 指标 | 数值 |
-|---|---|
-| exe 体积 | 129 KB，零外部依赖 |
-| 空闲内存 | 工作集 11.2 MB / 私有 2.6 MB |
-| 面板展开后 | 工作集 18.5 MB / 私有 3.9 MB |
-| 接管效果 | 面板弹出，开始菜单与原生搜索均不出现 |
-| 退出后 | Win+S 立即回到系统原生行为 |
+> Why **Kite**? Like a kite floating close to the breeze on a single light thread, it stays quiet as a single-file native process and pulls up your apps, controls, and widgets the moment you need them.
 
-当前面板是占位实现（GDI 画的框 + 计数文字），目的是先证明「接管成立」，不是最终界面。
+<p align="center">
+  <img src="./docs/assets/screenshots/app-dark-en.png" alt="Kite v0.1.0 — Dark Theme (English)" width="100%" />
+</p>
 
-## 目录
+---
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/assets/screenshots/app-light-zh.png" alt="Light Theme" width="100%" />
+      <br /><sub><b>Light Theme</b> — Clean cool-cloud surface</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/assets/screenshots/app-bauhaus-zh.png" alt="Bauhaus Theme" width="100%" />
+      <br /><sub><b>Bauhaus Theme</b> — Warm paper, crisp 1.5px borders &amp; index markers</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/assets/screenshots/app-library-zh.png" alt="Widget Library" width="100%" />
+      <br /><sub><b>Widget Library</b> — Enable &amp; drag between Dynamic Island and Side Docks</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/assets/screenshots/app-calendar-zh.png" alt="Calendar &amp; To-Do Popover" width="100%" />
+      <br /><sub><b>Calendar &amp; To-Do</b> — Integrated schedule, lunar calendar &amp; tasks</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Features
+
+### Launcher & Window Switching
+- **Instant `Win+S` Takeover**: Uses a low-level keyboard hook with delayed Win-key forwarding so `Win+S` opens Kite cleanly without triggering Windows Search or the Start Menu, while keeping `Win+E`, `Win+D`, `Win+Tab`, and all other Win combos intact.
+- **Optional Start Menu Replacement**: Opt-in setting to open Kite on single `Win` key tap or taskbar Start button click—fully reversible at any time without modifying system binaries or policies.
+- **Pinned Groups & All Apps**: Organize Start Menu apps into draggable groups, launch in batch, toggle Administrator launch mode with explicit confirmation, and search installed apps or the web from the top capsule bar.
+- **Minimized Tray Quick-Restore**: Quickly view and restore running tray apps directly from the bottom bar.
+
+### Dynamic Island & Modular Widgets
+Enable only what you need in the **Widget Library**, then drag widgets freely between the **Top Dynamic Island** (up to 6 capsules) and the **Left / Right Dock Columns**:
+
+| Widget | Description |
+| :--- | :--- |
+| **Calendar & To-Do** | Integrated week/month calendar with multi-calendar support (including Lunar), recurring events, and task checklist. |
+| **System Control Center** | Native controls for screen brightness, master volume/mute, Wi-Fi scan & connect, Bluetooth devices, keep-awake, battery status, and Do Not Disturb. |
+| **Music Player** | Multi-source media controls via Windows SMTC (play/pause, skip, seek bar, cover art, volume, shuffle/repeat, and source switching). |
+| **System Monitor** | Real-time CPU load, base frequency, core count, memory usage, and live upload/download network speeds via Win32 APIs (with optional Argus quick-launch detection). |
+| **Clipboard History** | Live system clipboard tracking with HEX color swatch preview, pinning, filtering, and one-click copy. |
+| **Countdown & Milestones** | End-of-day countdown (minute-precision EOD time) and date-based milestones that dynamically track days remaining or elapsed. |
+| **Scratchpad** | Instant plain-text scratchpad for snippets and notes with live line/character counts and one-click copy. |
+
+### Notifications, Themes & Localization
+- **Non-Focus Notification Capsule**: Compact bottom notification pill powered by Windows `UserNotificationListener` & tray flash aggregation—never steals keyboard focus and respects Do Not Disturb.
+- **3 Crafted Themes**: **Dark**, **Light**, and **Bauhaus** (plus automatic **Follow System** light/dark switching).
+- **System-First Language**: Automatically follows your Windows display language on first launch (**English** by default; switches automatically to **Simplified Chinese** on Chinese Windows), with manual override anytime.
+
+---
+
+## Installation
+
+### Option 1: Prebuilt Release (Recommended)
+1. Download the latest `kite.exe` from [GitHub Releases](https://github.com/amor16/Kite/releases).
+2. Run `kite.exe` directly—no installer or external runtime required (uses the built-in Windows Edge WebView2 runtime).
+
+### Option 2: Build & Install from Source
+
+**Prerequisites**:
+- Windows 10 / 11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11)
+- [Rust toolchain](https://rustup.rs/) (stable)
+- [Node.js](https://nodejs.org/) 20+
+
+**One-command build & local install** (builds `ui-topbar`, compiles single-file `kite.exe`, creates a Start Menu shortcut, registers standard user autostart, and launches Kite):
+
+```powershell
+git clone https://github.com/amor16/Kite.git
+cd Kite
+.\scripts\install.ps1
 ```
+
+**Manual build only**:
+
+```powershell
+cd ui-topbar
+npm install
+npm run build
+cd ..
+cargo build --release
+```
+
+The standalone executable is generated at `target\release\kite.exe` with the frontend bundled inside.
+
+**Uninstall**:
+
+```powershell
+.\scripts\uninstall.ps1            # Keeps user data in %APPDATA%\Kite
+.\scripts\uninstall.ps1 -PurgeData # Removes binary, autostart, shortcut, and all local data
+```
+
+---
+
+## Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Win + S` | Toggle Kite launcher overlay (default trigger) |
+| `Win` *(optional)* | Toggle Kite when **Replace Start Menu** is enabled in Settings |
+| `Esc` | Dismiss active popover or hide Kite |
+| `Alt + F4` | Exit Kite and immediately restore native Windows shortcuts |
+
+---
+
+## Project Structure
+
+```text
 Kite/
-├── README.md                      本文件：项目总览
-├── Cargo.toml                     windows crate 0.58，opt-level="z" + LTO + strip
-├── src/main.rs                    全部逻辑，约 380 行
-├── target/release/kite.exe        产物
-└── docs/
-    ├── 01-技术验证/
-    │   ├── Win+S接管验证.md        核心突破：延迟转发 Win 键
-    │   └── WPF基线测试.md          对照实验：WPF 方案的时间与内存
-    ├── 02-设计/
-    │   ├── 面板设计说明.md         功能清单与"做减法"的取舍
-    │   └── 面板设计稿.html         可交互高保真稿（浏览器打开）
-    ├── 03-调研与选型/
-    │   ├── 同类项目盘点.md         GitHub 上已有方案各自解决了哪一段
-    │   └── 技术选型.md             Rust / WPF / Tauri 的取舍与理由
-    ├── 99-历史归档/
-    │   └── 设计稿-v1深色版.html     第一版，判定"太重"后废弃
-    └── assets/                     截图
+├── Cargo.toml                 # Rust host (windows crate 0.58 + webview2-com, LTO + strip)
+├── build.rs                   # Embeds ui-topbar/dist into the single release executable
+├── src/
+│   ├── main.rs                # Win32 window host, message loop & WebView bridge
+│   ├── hook.rs                # Reversible Win+S / optional Win-tap keyboard & mouse hooks
+│   ├── apps.rs / pins.rs      # Start Menu app scanner & pinned group persistence
+│   ├── controls.rs            # Brightness, audio, Wi-Fi, Bluetooth, battery & keep-awake
+│   ├── smtc.rs                # Windows SMTC multi-source media integration
+│   ├── sysmon.rs              # Native Win32 CPU, RAM, network speed & Argus detection
+│   ├── clipboard.rs           # Live clipboard monitor
+│   ├── notify_toast.rs        # Bottom non-focus Direct2D notification capsule
+│   ├── settings.rs            # Local settings & standard HKCU Run autostart
+│   └── topbar_webview.rs / pinned_webview.rs
+├── ui-topbar/                 # React 19 + TypeScript + Tailwind CSS v4 frontend
+│   └── src/
+│       ├── components/        # TopCapsuleBar, PinnedGrid, AllAppsList, WidgetDockColumn, widgets/*
+│       ├── stores/            # Preferences, widget layout & widget data stores
+│       ├── styles/            # Dark / Light / Bauhaus theme tokens
+│       └── lib/               # i18n, calendar systems, motion presets
+└── scripts/
+    ├── install.ps1            # Build & install to %LOCALAPPDATA%\Kite
+    └── uninstall.ps1          # Clean uninstall script
 ```
 
-## 怎么跑
+---
 
-```
-target\release\kite.exe --secs 60
-```
+## Non-Intrusive Design Principles
 
-`--secs` 是存活秒数（默认 120），到点自动退出，钩子随进程消失，Win+S 立刻还给系统。日志写同目录 `kite.log`。
+Kite strictly avoids invasive shell hacks:
+- Runs purely as a standalone user-mode process.
+- Never injects into, patches, or restarts `explorer.exe`, `StartMenuExperienceHost`, or `SearchHost`.
+- Never alters Windows Group Policy or disables system features via registry locks.
+- Closing Kite releases all hooks immediately—`Win+S` and the native Start Menu return as if Kite was never there.
 
-面板显示时：`Esc` 收起，`Alt+F4` 退出。
+---
 
-## 技术栈
+## Documentation
 
-**Rust + 纯 Win32 + `windows` crate**，不用任何 UI 框架。
-
-理由与对照实验见 `docs/03-调研与选型/技术选型.md`。一句话：这个工具的界面元素全是文字和方块，用不上 GPU 渲染栈，而 GPU 渲染栈正是 WPF 那 200 MB 的来源。
-
-## 下一步
-
-- [ ] Win+E / Win+D / Win+Tab 组合键的逐项回归
-- [ ] 面板换成真输入框（走 IME，支持中文）
-- [ ] 托盘图标枚举（读 `Shell_TrayWnd` 的隐藏区）
-- [ ] 应用清单扫描与分区归类
-- [ ] 多显示器定位
-- [ ] 开机自启
+Design notes, technical benchmarks, and architecture docs are located in [`docs/`](./docs/).
+- [Chinese README (简体中文)](./README.zh-CN.md)

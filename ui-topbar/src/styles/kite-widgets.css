@@ -1,0 +1,277 @@
+/* 底部收纳胶囊（位于应用列表下方、底栏最小化应用上方，与应用列表等宽） */
+.kite-widget-launcher {
+  width: 100%;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--kite-popover-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  border-radius: var(--kite-radius-card);
+  box-shadow:
+    inset 0 1px 0 var(--kite-specular-top),
+    var(--kite-shadow-popover);
+  backdrop-filter: var(--kite-backdrop-blur);
+  -webkit-backdrop-filter: var(--kite-backdrop-blur);
+}
+
+.kite-widget-icon-btn {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  border: var(--kite-border-width) solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+  transition: transform 130ms ease, box-shadow 150ms ease, filter 150ms ease;
+  cursor: pointer;
+}
+
+.kite-widget-icon-btn:hover {
+  transform: translateY(-1px) scale(1.04);
+  filter: brightness(1.06);
+}
+
+.kite-widget-icon-btn:active {
+  transform: scale(0.95);
+}
+
+.kite-widget-icon-btn--add {
+  background: transparent;
+  border: 1.5px dashed var(--kite-border-color);
+  color: var(--kite-text-secondary);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.kite-widget-icon-btn--add:hover {
+  border-color: var(--kite-accent-border);
+  color: var(--kite-accent);
+  background: var(--kite-accent-soft);
+}
+
+.kite-launcher-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--kite-scrollbar-thumb) transparent;
+}
+
+.kite-launcher-scroll::-webkit-scrollbar {
+  height: 4px;
+}
+
+.kite-launcher-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kite-launcher-scroll::-webkit-scrollbar-thumb {
+  background: var(--kite-scrollbar-thumb);
+  border-radius: 999px;
+}
+
+.kite-launcher-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--kite-scrollbar-thumb-hover);
+}
+
+/* 右下角圆点：停靠在顶栏灵动岛 */
+.kite-launcher-dot {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 2px solid var(--kite-popover-bg);
+  box-shadow: 0 0 8px currentColor;
+}
+
+/* 左侧高亮竖条：停靠在左/右侧大窗口 */
+.kite-launcher-bar {
+  position: absolute;
+  left: -5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+/* 左右侧大窗口列 */
+.kite-dock-column {
+  width: 286px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  padding-right: 2px;
+}
+
+.kite-dock-card {
+  background: var(--kite-card-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  border-radius: var(--kite-radius-card);
+  box-shadow: var(--kite-shadow-card);
+  padding: 12px 13px;
+  transition: border-color 140ms ease;
+}
+
+.kite-dock-card:hover {
+  border-color: color-mix(in srgb, var(--kite-border-color) 72%, var(--kite-accent) 28%);
+}
+
+.kite-launcher-divider {
+  width: var(--kite-border-width);
+  height: 40px;
+  flex-shrink: 0;
+  background: var(--kite-border-soft);
+}
+
+.kite-dock-btn-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--kite-radius-sm);
+  font-size: 11px;
+  color: var(--kite-text-secondary);
+  background: var(--kite-control-bg);
+  border: var(--kite-border-width) solid var(--kite-border-soft);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.kite-dock-btn-top:hover {
+  background: var(--kite-control-hover);
+  color: var(--kite-text-primary);
+}
+
+/* 顶部灵动岛胶囊 */
+.kite-island-pill {
+  height: 36px;
+  border-radius: 999px;
+  background: var(--kite-capsule-dark-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  color: var(--kite-text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8.5px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform 120ms ease, box-shadow 150ms ease, border-color 150ms ease;
+}
+
+.kite-island-pill:hover {
+  border-color: var(--kite-accent-border);
+  transform: translateY(-0.5px);
+}
+
+.kite-island-pill--active {
+  box-shadow: 0 0 0 1px var(--kite-accent-border), 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+
+/* 拖拽投放热区 */
+.kite-drop-zone {
+  border-radius: var(--kite-radius-card);
+  border: 2px dashed var(--kite-dropzone-blue-border);
+  background: var(--kite-dropzone-blue-bg);
+  backdrop-filter: var(--kite-backdrop-blur);
+  -webkit-backdrop-filter: var(--kite-backdrop-blur);
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.kite-drop-zone--coral {
+  border-color: var(--kite-dropzone-coral-border);
+  background: var(--kite-dropzone-coral-bg);
+}
+
+.kite-drop-zone--active {
+  transform: scale(1.015);
+  border-style: solid;
+  box-shadow: 0 0 0 2px var(--kite-accent-soft), 0 12px 28px rgba(0, 0, 0, 0.24);
+}
+
+/* 轻斜拖拽预览胶囊 */
+.kite-widget-drag-preview {
+  position: fixed;
+  z-index: 120;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 500;
+  transform: translate(-50%, -50%) rotate(-4deg);
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.35);
+}
+
+/* 组件库弹窗 */
+.kite-library-modal {
+  background: var(--kite-modal-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  border-radius: var(--kite-radius-panel);
+  box-shadow: var(--kite-shadow-popover);
+}
+
+/* 声波动画（音乐胶囊） */
+@keyframes kiteWaveBounce {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.kite-wave-bar {
+  width: 2.5px;
+  border-radius: 999px;
+  transform-origin: bottom;
+}
+
+.kite-wave-bar--playing {
+  animation: kiteWaveBounce 0.85s ease-in-out infinite;
+}
+
+/* 歌名超出 5 个字符时的无缝跑马灯滚动 */
+@keyframes kiteMarqueeScroll {
+  0%, 15% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.kite-marquee-viewport {
+  overflow: hidden;
+  min-width: 0;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, transparent 0, #000 5px, #000 calc(100% - 6px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 5px, #000 calc(100% - 6px), transparent 100%);
+}
+
+.kite-marquee-track {
+  display: inline-flex;
+  width: max-content;
+  will-change: transform;
+  animation-name: kiteMarqueeScroll;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.kite-marquee-copy {
+  padding-right: 1.8em;
+}

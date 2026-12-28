@@ -1,0 +1,380 @@
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* 独立滚动容器与底部柔和渐隐 */
+.kite-pinned-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--kite-scrollbar-thumb) transparent;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+}
+
+.kite-pinned-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.kite-pinned-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kite-pinned-scroll::-webkit-scrollbar-thumb {
+  background: var(--kite-scrollbar-thumb);
+  border-radius: 999px;
+}
+
+.kite-pinned-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--kite-scrollbar-thumb-hover);
+}
+
+/* 干净的细滚动容器（无底部渐隐遮罩，适合紧凑列表如日历/待办） */
+.kite-clean-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--kite-scrollbar-thumb) transparent;
+}
+
+.kite-clean-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.kite-clean-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kite-clean-scroll::-webkit-scrollbar-thumb {
+  background: var(--kite-scrollbar-thumb);
+  border-radius: 999px;
+}
+
+.kite-clean-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--kite-scrollbar-thumb-hover);
+}
+
+/* 分组卡片 */
+.kite-group-card {
+  background: var(--kite-card-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  border-radius: var(--kite-radius-card);
+  box-shadow: var(--kite-shadow-card);
+}
+
+.kite-group-card--draft {
+  background: var(--kite-draft-bg);
+  border: 1.5px dashed var(--kite-accent-border);
+  border-radius: var(--kite-radius-card);
+}
+
+.kite-group-card--editing {
+  border-color: var(--kite-accent-border);
+}
+
+.kite-group-card--drop {
+  border-color: var(--kite-accent-border);
+  background: var(--kite-drop-bg);
+}
+
+/* 拖拽插入位 */
+.kite-drop-slot {
+  border-radius: var(--kite-radius-input);
+  border: 1.5px dashed var(--kite-accent-border);
+  background: var(--kite-accent-soft);
+}
+
+/* 拖拽跟手预览 */
+.kite-drag-ghost {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  padding: 4px 8px 4px 4px;
+  border-radius: var(--kite-radius-input);
+  background: var(--kite-popover-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  box-shadow: var(--kite-shadow-popover);
+}
+
+/* 多选拖拽：底部组成新分组虚拟区域 */
+.kite-new-group-drop {
+  background: var(--kite-popover-bg);
+  border: 1.5px dashed var(--kite-accent-border);
+  color: var(--kite-text-primary);
+  border-radius: var(--kite-radius-input);
+  box-shadow: var(--kite-shadow-popover);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, color 140ms ease;
+}
+
+.kite-new-group-drop--active {
+  background: var(--kite-accent-solid);
+  border-color: var(--kite-accent-solid);
+  border-style: solid;
+  color: #ffffff;
+  transform: scale(1.03);
+}
+
+/* 多选操作条 */
+.kite-select-bar {
+  background: var(--kite-popover-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  border-radius: var(--kite-radius-input);
+  box-shadow: var(--kite-shadow-popover);
+  white-space: nowrap;
+}
+
+/* 顶部控件 */
+.kite-seg-wrap {
+  background: var(--kite-seg-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  border-radius: var(--kite-radius-btn);
+}
+
+.kite-tab-active {
+  background: var(--kite-tab-active-bg);
+  color: var(--kite-tab-active-text);
+  font-weight: 500;
+}
+
+.kite-btn-ghost {
+  background: var(--kite-btn-ghost-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  color: var(--kite-text-primary);
+  border-radius: var(--kite-radius-btn);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.kite-btn-ghost:hover {
+  background: var(--kite-btn-ghost-hover);
+  border-color: var(--kite-border-color);
+}
+
+/* 紧凑应用热区 */
+.kite-app-tile {
+  border-radius: var(--kite-radius-item);
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+
+.kite-app-tile:hover {
+  background: var(--kite-surface-hover);
+}
+
+.kite-app-tile:active {
+  transform: scale(0.95);
+}
+
+.kite-app-tile--selected,
+.kite-app-tile--selected:hover {
+  background: var(--kite-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--kite-accent-border);
+}
+
+/* 弹窗面板 */
+.kite-modal-card {
+  background: var(--kite-modal-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  border-radius: var(--kite-radius-card);
+  box-shadow: var(--kite-shadow-popover);
+}
+
+/* 管理员模式开关 */
+.kite-admin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--kite-radius-btn);
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--kite-text-secondary);
+  background: var(--kite-seg-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.kite-admin-toggle:hover {
+  color: var(--kite-text-primary);
+}
+
+.kite-admin-knob {
+  position: relative;
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--kite-surface-active);
+  transition: background-color 140ms ease;
+}
+
+.kite-admin-knob::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--kite-text-primary);
+  transition: transform 140ms ease;
+}
+
+.kite-admin-toggle--on {
+  color: var(--kite-admin-on-text);
+  background: var(--kite-admin-on-bg);
+  border-color: var(--kite-admin-on-border);
+}
+
+.kite-admin-toggle--on .kite-admin-knob {
+  background: var(--kite-admin-on-knob);
+}
+
+.kite-admin-toggle--on .kite-admin-knob::after {
+  background: #ffffff;
+  transform: translateX(10px);
+}
+
+/* 右键菜单与弹出菜单 */
+.kite-context-menu {
+  background: var(--kite-popover-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  border-radius: var(--kite-radius-btn);
+  box-shadow: var(--kite-shadow-popover);
+  overflow: hidden;
+}
+
+.kite-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--kite-text-primary);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.kite-menu-item:hover,
+.kite-menu-item:focus-visible {
+  background: var(--kite-surface-hover);
+  color: var(--kite-text-primary);
+  outline: none;
+}
+
+.kite-menu-item--danger {
+  color: var(--kite-danger-text);
+}
+
+.kite-menu-item--danger:hover,
+.kite-menu-item--danger:focus-visible {
+  background: var(--kite-danger-bg);
+  color: #ffffff;
+}
+
+.kite-menu-divider {
+  margin: 4px 8px;
+  border-top: var(--kite-border-width) solid var(--kite-border-soft);
+}
+
+/* 全部应用：筛选标签 */
+.kite-chip {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--kite-radius-chip);
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--kite-text-secondary);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.kite-chip:hover {
+  color: var(--kite-text-primary);
+  background: var(--kite-surface-hover);
+}
+
+.kite-chip--on,
+.kite-chip--on:hover {
+  color: var(--kite-tab-active-text);
+  font-weight: 500;
+  background: var(--kite-tab-active-bg);
+}
+
+:root[data-theme="bauhaus"] .kite-chip--on,
+:root[data-theme="bauhaus"] .kite-chip--on:hover {
+  border: 1.5px solid var(--kite-accent);
+}
+
+/* 全部应用：行 */
+.kite-all-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 6px 8px;
+  border-radius: var(--kite-radius-item);
+  background: var(--kite-row-bg);
+  border: var(--kite-border-width) solid var(--kite-border-soft);
+  cursor: default;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.kite-all-row:hover {
+  background: var(--kite-row-hover);
+  border-color: var(--kite-border-color);
+}
+
+.kite-all-row:active {
+  transform: scale(0.99);
+}
+
+.kite-all-pin {
+  height: 26px;
+  min-width: 52px;
+  padding: 0 8px;
+  border-radius: var(--kite-radius-sm);
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--kite-text-primary);
+  background: var(--kite-control-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  transition: background-color 120ms ease, opacity 120ms ease, color 120ms ease;
+}
+
+.kite-all-pin:hover {
+  background: var(--kite-control-hover);
+}
+
+.kite-all-pin--on {
+  background: var(--kite-accent-soft);
+  border-color: var(--kite-accent-border);
+  color: var(--kite-accent);
+}
+
+.kite-all-pin--on:hover {
+  background: var(--kite-accent-solid);
+  color: #ffffff;
+}
