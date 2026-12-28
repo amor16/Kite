@@ -1,3 +1,7 @@
 /target
 *.log
 *.pdb
+/docs/*
+!/docs/assets/
+/docs/assets/*
+!/docs/assets/screenshots/

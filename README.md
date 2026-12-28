@@ -172,7 +172,6 @@ Kite strictly avoids invasive shell hacks:
 
 ---
 
-## Documentation
+## Language
 
-Design notes, technical benchmarks, and architecture docs are located in [`docs/`](./docs/).
-- [Chinese README (简体中文)](./README.zh-CN.md)
+- [简体中文 README](./README.zh-CN.md)
