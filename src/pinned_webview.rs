@@ -24,8 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use crate::model::{AppEntry, AppState, GroupIconKind, PinLayoutApp, PinLayoutGroup};
 use crate::topbar_webview::{
-    apply_memory_level, map_icon_virtual_host, obj_get, parse_json, resolve_topbar_target,
-    with_shared_environment, JsonVal, TopbarTarget, VIRTUAL_HOST_NAME,
+    apply_memory_level, disable_user_zoom, map_icon_virtual_host, obj_get, parse_json,
+    resolve_topbar_target, with_shared_environment, JsonVal, TopbarTarget, VIRTUAL_HOST_NAME,
 };
 
 pub const PINNED_X: f32 = 12.0;
@@ -423,6 +423,7 @@ unsafe fn finish_controller(
     settings
         .SetAreDefaultContextMenusEnabled(false)
         .map_err(|e| format!("SetAreDefaultContextMenusEnabled failed: {e}"))?;
+    disable_user_zoom(&settings, "pinned");
 
     let initial_zoom = current_zoom();
     let _ = controller.SetZoomFactor(initial_zoom);

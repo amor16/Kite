@@ -363,6 +363,80 @@
   --kite-switch-off-bg: #d4d4d8;
 }
 
+/* 跨入口公共滚动与分段样式（顶栏与主面板共用） */
+.kite-pinned-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--kite-scrollbar-thumb) transparent;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+}
+
+.kite-pinned-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.kite-pinned-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kite-pinned-scroll::-webkit-scrollbar-thumb {
+  background: var(--kite-scrollbar-thumb);
+  border-radius: 999px;
+}
+
+.kite-pinned-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--kite-scrollbar-thumb-hover);
+}
+
+/* 干净的细滚动容器（无底部渐隐遮罩，适合紧凑列表如日历/待办） */
+.kite-clean-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--kite-scrollbar-thumb) transparent;
+}
+
+.kite-clean-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.kite-clean-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kite-clean-scroll::-webkit-scrollbar-thumb {
+  background: var(--kite-scrollbar-thumb);
+  border-radius: 999px;
+}
+
+.kite-clean-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--kite-scrollbar-thumb-hover);
+}
+
+.kite-seg-wrap {
+  background: var(--kite-seg-bg);
+  border: var(--kite-border-width) solid var(--kite-border-color);
+  border-radius: var(--kite-radius-btn);
+}
+
+.kite-tab-active {
+  background: var(--kite-tab-active-bg);
+  color: var(--kite-tab-active-text);
+  font-weight: 500;
+}
+
 /* 包豪斯专属结构微调：强制显示等宽序号前缀、关闭毛玻璃模糊、图标垫暖底 */
 :root[data-theme="bauhaus"] .kite-capsule,
 :root[data-theme="bauhaus"] .kite-main-panel,

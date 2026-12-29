@@ -780,7 +780,7 @@ export const TopCapsuleBar: React.FC<TopCapsuleBarProps> = ({
               }`,
             }}
             className={[
-              "kite-popover absolute top-[78px] p-3.5 z-30 flex flex-col max-h-[calc(100vh-92px)]",
+              "kite-popover absolute top-[78px] p-3.5 z-30 flex flex-col max-h-[calc(100vh-92px)] overflow-hidden",
               systemPopover === "calendar" ? "w-[364px]" : "w-[320px]",
             ].join(" ")}
           >

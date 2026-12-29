@@ -12,68 +12,6 @@ body,
   user-select: none;
 }
 
-/* 独立滚动容器与底部柔和渐隐 */
-.kite-pinned-scroll {
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--kite-scrollbar-thumb) transparent;
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    #000 0%,
-    #000 calc(100% - 24px),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    #000 0%,
-    #000 calc(100% - 24px),
-    transparent 100%
-  );
-}
-
-.kite-pinned-scroll::-webkit-scrollbar {
-  width: 5px;
-}
-
-.kite-pinned-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.kite-pinned-scroll::-webkit-scrollbar-thumb {
-  background: var(--kite-scrollbar-thumb);
-  border-radius: 999px;
-}
-
-.kite-pinned-scroll::-webkit-scrollbar-thumb:hover {
-  background: var(--kite-scrollbar-thumb-hover);
-}
-
-/* 干净的细滚动容器（无底部渐隐遮罩，适合紧凑列表如日历/待办） */
-.kite-clean-scroll {
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--kite-scrollbar-thumb) transparent;
-}
-
-.kite-clean-scroll::-webkit-scrollbar {
-  width: 5px;
-}
-
-.kite-clean-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.kite-clean-scroll::-webkit-scrollbar-thumb {
-  background: var(--kite-scrollbar-thumb);
-  border-radius: 999px;
-}
-
-.kite-clean-scroll::-webkit-scrollbar-thumb:hover {
-  background: var(--kite-scrollbar-thumb-hover);
-}
-
 /* 分组卡片 */
 .kite-group-card {
   background: var(--kite-card-bg);
@@ -146,18 +84,6 @@ body,
 }
 
 /* 顶部控件 */
-.kite-seg-wrap {
-  background: var(--kite-seg-bg);
-  border: var(--kite-border-width) solid var(--kite-border-color);
-  border-radius: var(--kite-radius-btn);
-}
-
-.kite-tab-active {
-  background: var(--kite-tab-active-bg);
-  color: var(--kite-tab-active-text);
-  font-weight: 500;
-}
-
 .kite-btn-ghost {
   background: var(--kite-btn-ghost-bg);
   border: var(--kite-border-width) solid var(--kite-border-color);

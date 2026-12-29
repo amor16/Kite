@@ -16,7 +16,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_19, ICoreWebView2_3,
     ICoreWebView2AcceleratorKeyPressedEventArgs, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2WebMessageReceivedEventArgs, COREWEBVIEW2_COLOR,
+    ICoreWebView2Settings, ICoreWebView2Settings5, ICoreWebView2WebMessageReceivedEventArgs,
+    COREWEBVIEW2_COLOR,
     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_WEB_ERROR_STATUS,
 };
@@ -221,6 +222,18 @@ pub(crate) unsafe fn apply_memory_level(webview: &ICoreWebView2, low: bool, tag:
             crate::log(&format!(
                 "[{tag}] SetMemoryUsageTargetLevel(low={low}) failed: {e}"
             ));
+        }
+    }
+}
+
+/// 禁用用户侧交互缩放（Ctrl+滚轮 / Ctrl+加减号 / 触摸板双指捏合），不影响宿主程序化调用 `SetZoomFactor`。
+pub(crate) unsafe fn disable_user_zoom(settings: &ICoreWebView2Settings, tag: &str) {
+    if let Err(e) = settings.SetIsZoomControlEnabled(false) {
+        crate::log(&format!("[{tag}] SetIsZoomControlEnabled(false) failed: {e}"));
+    }
+    if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
+        if let Err(e) = settings5.SetIsPinchZoomEnabled(false) {
+            crate::log(&format!("[{tag}] SetIsPinchZoomEnabled(false) failed: {e}"));
         }
     }
 }
@@ -594,6 +607,7 @@ unsafe fn finish_controller(
     settings
         .SetAreDefaultContextMenusEnabled(false)
         .map_err(|e| format!("SetAreDefaultContextMenusEnabled failed: {e}"))?;
+    disable_user_zoom(&settings, "topbar");
 
     let _ = controller.SetZoomFactor(current_zoom());
     let bounds = client_bounds(hwnd);

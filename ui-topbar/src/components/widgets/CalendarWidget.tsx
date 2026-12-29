@@ -169,13 +169,17 @@ export const CalendarBody: React.FC = () => {
   const [showUnscheduled, setShowUnscheduled] = useState(false);
   const editorFormRef = useRef<HTMLFormElement | null>(null);
 
-  const editorKey = editor ? `${editor.mode}:${editor.id ?? "new"}` : "";
+  const editorScrollKey = editor
+    ? `${editor.mode}:${editor.id ?? "new"}:${
+        editor.mode === "event" ? `${editor.repeat}:${editor.repeatCalendar}` : ""
+      }`
+    : "";
 
   useEffect(() => {
-    if (editorKey && editorFormRef.current) {
+    if (editorScrollKey && editorFormRef.current) {
       editorFormRef.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
-  }, [editorKey]);
+  }, [editorScrollKey]);
 
   const viewMonthDate = useMemo(
     () => new Date(now.getFullYear(), now.getMonth() + monthOffset, 1),
@@ -706,6 +710,8 @@ export const CalendarBody: React.FC = () => {
         </div>
       </div>
 
+      {/* 主体可滚动区域：包含周/月视图、详情、分段、列表与内联表单，避免任意高度/缩放下压扁表单或遮挡底部按钮 */}
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden kite-clean-scroll pr-0.5 pb-1">
       {/* 周视图 / 月视图 */}
       {!calendar.monthExpanded ? (
         <div className="grid grid-cols-7 gap-1 shrink-0">
@@ -967,8 +973,8 @@ export const CalendarBody: React.FC = () => {
         </div>
       </div>
 
-      {/* 可滚动区域：使用无底部渐隐遮罩的 kite-clean-scroll，避免遮挡末行文字 */}
-      <div className="mt-1.5 flex-1 min-h-0 kite-clean-scroll pr-0.5 pb-1 space-y-1.5">
+      {/* 日程与待办列表及内联表单 */}
+      <div className="mt-1.5 space-y-1.5">
         {showEventsSection && dayEvents.length > 0 && (
           <div className="space-y-1">
             {calendar.activeTab === "all" && (
@@ -1001,9 +1007,10 @@ export const CalendarBody: React.FC = () => {
           </div>
         )}
 
-        {((calendar.activeTab === "all" && totalDayCount === 0) ||
-          (calendar.activeTab === "events" && dayEvents.length === 0) ||
-          (calendar.activeTab === "todos" && dayTodos.length === 0)) && (
+        {!editor &&
+          ((calendar.activeTab === "all" && totalDayCount === 0) ||
+            (calendar.activeTab === "events" && dayEvents.length === 0) ||
+            (calendar.activeTab === "todos" && dayTodos.length === 0)) && (
           <div
             className="text-[11px] py-2.5 text-center"
             style={{ color: "var(--kite-text-muted)" }}
@@ -1508,6 +1515,7 @@ export const CalendarBody: React.FC = () => {
           </div>
         </form>
       )}
+      </div>
       </div>
 
       {/* 底部创建入口（始终固定在浮层底部） */}
