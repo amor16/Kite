@@ -26,6 +26,7 @@ function postToRust(payload: Record<string, unknown>): boolean {
 
 export default function App() {
   const [localApps, setLocalApps] = useState<LocalAppItem[]>([]);
+  const [appVersion, setAppVersion] = useState<string>("");
 
   useEffect(() => {
     const cleanup = initSystemListeners();
@@ -56,8 +57,18 @@ export default function App() {
         const apps = msg.apps as LocalAppItem[];
         setLocalApps(apps);
         setAvailableApps(apps);
+      } else if (msg?.type === "topbar_meta") {
+        if (typeof msg.version === "string") {
+          setAppVersion(msg.version);
+        }
       } else if (msg?.type === "dismiss_popovers") {
         window.dispatchEvent(new CustomEvent("kite:dismiss-topbar-popovers"));
+      } else if (msg?.type === "panel_visibility") {
+        window.dispatchEvent(
+          new CustomEvent("kite:panel-visibility", {
+            detail: { visible: Boolean(msg.visible) },
+          }),
+        );
       } else if (msg?.type) {
         handleWidgetLayoutHostMessage(msg);
         handleWidgetDataHostMessage(msg);
@@ -102,6 +113,7 @@ export default function App() {
         onLaunchApp={handleLaunchApp}
         onLogoClick={handleLogoClick}
         localApps={localApps}
+        appVersion={appVersion}
       />
     </div>
   );

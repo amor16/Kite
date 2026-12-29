@@ -13,16 +13,17 @@ mod embedded_ui {
 }
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_19, ICoreWebView2_3,
     ICoreWebView2AcceleratorKeyPressedEventArgs, ICoreWebView2Controller,
-    ICoreWebView2Controller2, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
     ICoreWebView2WebMessageReceivedEventArgs, COREWEBVIEW2_COLOR,
-    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_WEB_ERROR_STATUS,
 };
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
-    WebMessageReceivedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    NavigationCompletedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
@@ -42,6 +43,205 @@ pub(crate) const VIRTUAL_HOST_NAME: &str = "kite.topbar.local";
 
 static READY: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+static CURRENT_ZOOM_BITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1.0_f64.to_bits());
+
+type EnvCallback = Box<dyn FnOnce(Result<ICoreWebView2Environment, String>)>;
+
+enum SharedEnvState {
+    Idle,
+    Creating(Vec<EnvCallback>),
+    Ready(ICoreWebView2Environment),
+    Failed(String),
+}
+
+thread_local! {
+    static SHARED_ENV: RefCell<SharedEnvState> = const { RefCell::new(SharedEnvState::Idle) };
+}
+
+fn build_browser_args() -> String {
+    let mut args = String::from(
+        "--renderer-process-limit=1 \
+         --num-raster-threads=1 \
+         --disable-background-networking \
+         --disable-sync \
+         --disable-default-apps \
+         --disable-extensions \
+         --disable-component-update \
+         --disable-domain-reliability \
+         --metrics-recording-only \
+         --js-flags=--max-old-space-size=96",
+    );
+    // 默认关闭 Chromium 独立硬件 GPU 显存/纹理池（可将 gpu-process 从 ~125 MB 降至 ~12 MB）；
+    // 如需强制开启硬件加速可设置环境变量 KITE_ENABLE_GPU=1。
+    if std::env::var("KITE_ENABLE_GPU").ok().as_deref() != Some("1") {
+        args.push_str(" --disable-gpu");
+    }
+    if let Ok(extra) = std::env::var("KITE_WV2_EXTRA_ARGS") {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() {
+            args.push(' ');
+            args.push_str(trimmed);
+        }
+    }
+    args
+}
+
+/// 所有 WebView2 控制器共享同一个 `ICoreWebView2Environment`，统一注入低内存启动参数并避免重复初始化竞争。
+pub(crate) unsafe fn with_shared_environment<F>(cb: F)
+where
+    F: FnOnce(Result<ICoreWebView2Environment, String>) + 'static,
+{
+    let mut cb_opt = Some(cb);
+    let immediate: Option<Result<ICoreWebView2Environment, String>> = SHARED_ENV.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        match &mut *guard {
+            SharedEnvState::Ready(env) => Some(Ok(env.clone())),
+            SharedEnvState::Failed(err) => Some(Err(err.clone())),
+            SharedEnvState::Creating(waiters) => {
+                if let Some(f) = cb_opt.take() {
+                    waiters.push(Box::new(f));
+                }
+                None
+            }
+            SharedEnvState::Idle => {
+                let mut waiters: Vec<EnvCallback> = Vec::new();
+                if let Some(f) = cb_opt.take() {
+                    waiters.push(Box::new(f));
+                }
+                *guard = SharedEnvState::Creating(waiters);
+                None
+            }
+        }
+    });
+    if let Some(res) = immediate {
+        if let Some(f) = cb_opt.take() {
+            f(res);
+        }
+        return;
+    }
+
+    let need_start = SHARED_ENV.with(|cell| {
+        matches!(&*cell.borrow(), SharedEnvState::Creating(w) if w.len() == 1)
+    });
+    if !need_start {
+        return;
+    }
+
+    let dir = match ensure_user_data_dir() {
+        Ok(d) => d,
+        Err(err) => {
+            let msg = format!("user_data_dir unavailable: {err}");
+            finish_shared_environment(Err(msg));
+            return;
+        }
+    };
+    let args = build_browser_args();
+    crate::log(&format!(
+        "[webview2] creating shared environment user_data_dir={dir} args={args}"
+    ));
+
+    let opts = CoreWebView2EnvironmentOptions::default();
+    opts.set_additional_browser_arguments(args);
+    opts.set_are_browser_extensions_enabled(false);
+    let options: ICoreWebView2EnvironmentOptions = opts.into();
+
+    let dir_w = crate::wide(&dir);
+    let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+        move |hr, environment| {
+            let res = match (hr, environment) {
+                (Ok(()), Some(env)) => {
+                    crate::log("[webview2] shared environment ready");
+                    Ok(env)
+                }
+                (Err(e), _) => Err(format!("WebView2 environment failed: {e}")),
+                (Ok(()), None) => Err("WebView2 environment missing".to_string()),
+            };
+            finish_shared_environment(res);
+            Ok(())
+        },
+    ));
+
+    if let Err(e) = CreateCoreWebView2EnvironmentWithOptions(
+        PCWSTR::null(),
+        PCWSTR(dir_w.as_ptr()),
+        &options,
+        &handler,
+    ) {
+        finish_shared_environment(Err(format!(
+            "CreateCoreWebView2EnvironmentWithOptions failed: {e}"
+        )));
+    }
+}
+
+fn finish_shared_environment(res: Result<ICoreWebView2Environment, String>) {
+    let waiters = SHARED_ENV.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let prev = match &res {
+            Ok(env) => std::mem::replace(&mut *guard, SharedEnvState::Ready(env.clone())),
+            Err(err) => std::mem::replace(&mut *guard, SharedEnvState::Failed(err.clone())),
+        };
+        match prev {
+            SharedEnvState::Creating(w) => w,
+            _ => Vec::new(),
+        }
+    });
+    for cb in waiters {
+        cb(res.clone());
+    }
+}
+
+pub(crate) unsafe fn map_icon_virtual_host(webview: &ICoreWebView2, tag: &str) {
+    let Ok(icon_dir) = crate::apps::icon_cache_dir() else {
+        return;
+    };
+    let Ok(webview3) = webview.cast::<ICoreWebView2_3>() else {
+        return;
+    };
+    let host_w = crate::wide(crate::apps::ICON_VIRTUAL_HOST);
+    let dir_w = crate::wide(&icon_dir);
+    if let Err(e) = webview3.SetVirtualHostNameToFolderMapping(
+        PCWSTR(host_w.as_ptr()),
+        PCWSTR(dir_w.as_ptr()),
+        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+    ) {
+        crate::log(&format!("[{tag}] map icon virtual host failed: {e}"));
+    }
+}
+
+pub(crate) unsafe fn apply_memory_level(webview: &ICoreWebView2, low: bool, tag: &str) {
+    if let Ok(wv19) = webview.cast::<ICoreWebView2_19>() {
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        if let Err(e) = wv19.SetMemoryUsageTargetLevel(level) {
+            crate::log(&format!(
+                "[{tag}] SetMemoryUsageTargetLevel(low={low}) failed: {e}"
+            ));
+        }
+    }
+}
+
+pub fn set_zoom_factor(zoom: f64) {
+    let z = zoom.clamp(0.85, 1.5);
+    CURRENT_ZOOM_BITS.store(z.to_bits(), Ordering::Release);
+    let controller = WV.with(|cell| cell.borrow().as_ref().map(|h| h.controller.clone()));
+    let Some(controller) = controller else {
+        return;
+    };
+    unsafe {
+        if let Err(e) = controller.SetZoomFactor(z) {
+            crate::log(&format!("[topbar] SetZoomFactor({z:.2}) failed: {e}"));
+        }
+    }
+}
+
+fn current_zoom() -> f64 {
+    f64::from_bits(CURRENT_ZOOM_BITS.load(Ordering::Acquire)).clamp(0.85, 1.5)
+}
 
 thread_local! {
     static WV: RefCell<Option<Host>> = const { RefCell::new(None) };
@@ -118,6 +318,107 @@ pub fn is_ready() -> bool {
     READY.load(Ordering::Acquire)
 }
 
+pub fn is_suspended() -> bool {
+    SUSPENDED.load(Ordering::Acquire)
+}
+
+#[allow(dead_code)]
+pub unsafe fn set_visible(visible: bool) {
+    let info = WV.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|h| (h.controller.clone(), h.webview.clone()))
+    });
+    let Some((controller, webview)) = info else {
+        return;
+    };
+    if visible {
+        resume_webview_if_needed(&webview);
+    }
+    if let Err(e) = controller.SetIsVisible(visible) {
+        crate::log(&format!("[topbar] SetIsVisible({visible}) failed: {e}"));
+    }
+}
+
+unsafe fn resume_webview_if_needed(webview: &ICoreWebView2) {
+    if SUSPENDED.swap(false, Ordering::AcqRel) {
+        if let Ok(wv3) = webview.cast::<ICoreWebView2_3>() {
+            if let Err(e) = wv3.Resume() {
+                crate::log(&format!("[topbar] Resume failed: {e}"));
+            } else {
+                crate::log("[topbar] resumed from suspend");
+            }
+        }
+    }
+}
+
+pub unsafe fn resume_for_foreground() {
+    let info = WV.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|h| (h.controller.clone(), h.webview.clone()))
+    });
+    let Some((controller, webview)) = info else {
+        return;
+    };
+    resume_webview_if_needed(&webview);
+    apply_memory_level(&webview, false, "topbar");
+    let _ = controller.SetIsVisible(true);
+}
+
+pub unsafe fn enter_background_low_mem() {
+    let info = WV.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|h| (h.controller.clone(), h.webview.clone()))
+    });
+    let Some((controller, webview)) = info else {
+        return;
+    };
+    let _ = controller.SetIsVisible(false);
+    apply_memory_level(&webview, true, "topbar");
+}
+
+pub unsafe fn suspend_for_background() {
+    if !is_ready() || SUSPENDED.load(Ordering::Acquire) || crate::is_panel_visible() {
+        return;
+    }
+    let info = WV.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|h| (h.controller.clone(), h.webview.clone()))
+    });
+    let Some((controller, webview)) = info else {
+        return;
+    };
+    let _ = controller.SetIsVisible(false);
+    apply_memory_level(&webview, true, "topbar");
+    let Ok(wv3) = webview.cast::<ICoreWebView2_3>() else {
+        return;
+    };
+    let wv_clone = webview.clone();
+    let handler = TrySuspendCompletedHandler::create(Box::new(move |hr, is_successful| {
+        if hr.is_ok() && is_successful {
+            if crate::is_panel_visible() {
+                // 挂起回调完成瞬间面板已被重新呼出，立即唤醒避免黑屏
+                let _ = unsafe { wv_clone.cast::<ICoreWebView2_3>().and_then(|w| w.Resume()) };
+                SUSPENDED.store(false, Ordering::Release);
+            } else {
+                SUSPENDED.store(true, Ordering::Release);
+                crate::log("[topbar] TrySuspend succeeded");
+            }
+        } else {
+            crate::log(&format!(
+                "[topbar] TrySuspend skipped/failed hr={hr:?} ok={is_successful}"
+            ));
+        }
+        Ok(())
+    }));
+    if let Err(e) = wv3.TrySuspend(&handler) {
+        crate::log(&format!("[topbar] TrySuspend call failed: {e}"));
+    }
+}
+
 fn report_webview_error(hwnd: HWND, detail: &str) {
     crate::log(&format!("[topbar][ERROR] {detail}"));
     if std::env::var("KITE_NO_ERROR_DIALOG").ok().as_deref() == Some("1") {
@@ -146,67 +447,40 @@ pub unsafe fn attach(hwnd: HWND) {
         "[topbar] attach start hwnd={:#x}",
         hwnd.0 as usize
     ));
-    let dir = match ensure_user_data_dir() {
-        Ok(d) => d,
-        Err(err) => {
-            report_webview_error(hwnd, &format!("user_data_dir unavailable: {err}"));
-            return;
+    with_shared_environment(move |env_res| {
+        let environment = match env_res {
+            Ok(env) => env,
+            Err(err) => {
+                report_webview_error(hwnd, &err);
+                return;
+            }
+        };
+        let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |hr, controller| {
+                if let Err(e) = hr {
+                    report_webview_error(hwnd, &format!("WebView2 controller failed: {e}"));
+                    return Ok(());
+                }
+                let Some(controller) = controller else {
+                    report_webview_error(hwnd, "WebView2 controller missing");
+                    return Ok(());
+                };
+                crate::log("[topbar] WebView2 controller created");
+                if let Err(detail) = unsafe { finish_controller(hwnd, &controller) } {
+                    let host = WV.with(|cell| cell.borrow_mut().take());
+                    READY.store(false, Ordering::Release);
+                    if host.is_none() {
+                        let _ = unsafe { controller.Close() };
+                    }
+                    report_webview_error(hwnd, &detail);
+                }
+                Ok(())
+            },
+        ));
+        if let Err(e) = unsafe { environment.CreateCoreWebView2Controller(hwnd, &ctrl_handler) } {
+            report_webview_error(hwnd, &format!("CreateCoreWebView2Controller failed: {e}"));
         }
-    };
-    crate::log(&format!("[topbar] user_data_dir={dir}"));
-    let dir_w = crate::wide(&dir);
-    let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
-        move |hr, environment| {
-            if let Err(e) = hr {
-                report_webview_error(hwnd, &format!("WebView2 environment failed: {e}"));
-                return Ok(());
-            }
-            let Some(environment) = environment else {
-                report_webview_error(hwnd, "WebView2 environment missing");
-                return Ok(());
-            };
-            crate::log("[topbar] WebView2 environment created");
-            let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
-                move |hr, controller| {
-                    if let Err(e) = hr {
-                        report_webview_error(hwnd, &format!("WebView2 controller failed: {e}"));
-                        return Ok(());
-                    }
-                    let Some(controller) = controller else {
-                        report_webview_error(hwnd, "WebView2 controller missing");
-                        return Ok(());
-                    };
-                    crate::log("[topbar] WebView2 controller created");
-                    if let Err(detail) = unsafe { finish_controller(hwnd, &controller) } {
-                        // 已经放进 WV 的控制器由 Host::drop 关闭；还没存进去才在这里关。
-                        let host = WV.with(|cell| cell.borrow_mut().take());
-                        READY.store(false, Ordering::Release);
-                        if host.is_none() {
-                            let _ = unsafe { controller.Close() };
-                        }
-                        report_webview_error(hwnd, &detail);
-                    }
-                    Ok(())
-                },
-            ));
-            if let Err(e) = unsafe { environment.CreateCoreWebView2Controller(hwnd, &ctrl_handler) }
-            {
-                report_webview_error(hwnd, &format!("CreateCoreWebView2Controller failed: {e}"));
-            }
-            Ok(())
-        },
-    ));
-    if let Err(e) = CreateCoreWebView2EnvironmentWithOptions(
-        PCWSTR::null(),
-        PCWSTR(dir_w.as_ptr()),
-        None::<&ICoreWebView2EnvironmentOptions>,
-        &handler,
-    ) {
-        report_webview_error(
-            hwnd,
-            &format!("CreateCoreWebView2EnvironmentWithOptions failed: {e}"),
-        );
-    }
+    });
 }
 
 pub unsafe fn resize_to_client(hwnd: HWND) {
@@ -321,6 +595,7 @@ unsafe fn finish_controller(
         .SetAreDefaultContextMenusEnabled(false)
         .map_err(|e| format!("SetAreDefaultContextMenusEnabled failed: {e}"))?;
 
+    let _ = controller.SetZoomFactor(current_zoom());
     let bounds = client_bounds(hwnd);
     controller
         .SetBounds(bounds)
@@ -397,6 +672,7 @@ unsafe fn finish_controller(
         )
         .map_err(|e| format!("add_NavigationCompleted failed: {e}"))?;
 
+    map_icon_virtual_host(&webview, "topbar");
     let target = resolve_topbar_target()?;
     let url = match &target {
         TopbarTarget::DistDir(dir) => {
@@ -463,6 +739,8 @@ unsafe fn handle_web_message(hwnd: HWND, args: &ICoreWebView2WebMessageReceivedE
             crate::log(&format!("[topbar] frontend mounted: component={component}"));
             crate::push_saved_widgets_layout("topbar");
             crate::push_topbar_apps();
+            crate::push_topbar_meta();
+            crate::schedule_background_suspend_if_hidden();
         }
         Ok(HostMsg::NavigateHome) => {
             crate::navigate_home_from_topbar();
@@ -516,7 +794,7 @@ unsafe fn handle_accelerator(_args: &ICoreWebView2AcceleratorKeyPressedEventArgs
 fn apply_hit_regions(hwnd: HWND, dpr: Option<f64>, regions: &[CssRect]) {
     let fallback = unsafe {
         let dpi = GetDpiForWindow(hwnd).max(96) as f64;
-        dpi / 96.0
+        (dpi / 96.0) * current_zoom()
     };
     let dpr = effective_dpr(dpr, fallback);
     let phys: Vec<PhysRect> = regions.iter().copied().map(|r| scale_region(r, dpr)).collect();
@@ -555,7 +833,7 @@ unsafe fn apply_default_capsule_rgn(hwnd: HWND) {
     if cw <= 0 || ch <= 0 {
         return;
     }
-    let dpr = (GetDpiForWindow(hwnd).max(96) as f64) / 96.0;
+    let dpr = ((GetDpiForWindow(hwnd).max(96) as f64) / 96.0) * current_zoom();
     let bottom = (((TOPBAR_CAPSULE_PAD_TOP + TOPBAR_CAPSULE_H + 10.0) as f64) * dpr)
         .round()
         .clamp(1.0, ch as f64) as i32;

@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { TriangleAlert } from "lucide-react";
+import { ArrowDownToLine, Sparkles, TriangleAlert, X } from "lucide-react";
 import { PinnedGrid } from "./components/PinnedGrid";
 import { AllAppsList } from "./components/AllAppsList";
 import { AppContextMenu, type AppMenuAction } from "./components/AppContextMenu";
 import { DragDropOverlay } from "./components/DragDropOverlay";
 import { PowerMenu, type PowerActionId } from "./components/PowerMenu";
-import { SettingsModal, type KiteSettingsState } from "./components/SettingsModal";
+import {
+  SettingsModal,
+  type KiteSettingsState,
+  type UpdateReleaseInfo,
+  type UpdateState,
+} from "./components/SettingsModal";
 import { ViewTabs } from "./components/ViewTabs";
 import { WidgetDockColumn } from "./components/WidgetDockColumn";
 import { WidgetLauncher } from "./components/WidgetLauncher";
@@ -114,8 +119,21 @@ export default function PinnedAppEntry() {
     autoStart: true,
     replaceStartMenu: false,
     notifyToastEnabled: true,
+    onboardingCompleted: true,
+    version: "",
     error: null,
   });
+  const [updateState, setUpdateState] = useState<UpdateState>({
+    phase: "idle",
+    currentVersion: "",
+    skippedTag: "",
+    downloaded: 0,
+    total: 0,
+    manual: false,
+    error: null,
+    release: null,
+  });
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [appsReady, setAppsReady] = useState(true);
   const [highlightedWidget, setHighlightedWidget] = useState<WidgetId | null>(null);
 
@@ -194,6 +212,13 @@ export default function PinnedAppEntry() {
           autoStart: Boolean(msg.autoStart),
           replaceStartMenu: Boolean(msg.replaceStartMenu),
           notifyToastEnabled: msg.notifyToastEnabled !== false,
+          onboardingCompleted: Boolean(msg.onboardingCompleted),
+          version: typeof msg.version === "string" ? msg.version : "",
+          displayDpi: typeof msg.displayDpi === "number" ? msg.displayDpi : undefined,
+          displayScale: typeof msg.displayScale === "number" ? msg.displayScale : undefined,
+          uiScale: typeof msg.uiScale === "number" ? msg.uiScale : 1,
+          effectiveUiScale:
+            typeof msg.effectiveUiScale === "number" ? msg.effectiveUiScale : undefined,
           error: typeof msg.error === "string" ? msg.error : null,
         });
         setSettingsOpen((v) => !v);
@@ -202,7 +227,34 @@ export default function PinnedAppEntry() {
           autoStart: Boolean(msg.autoStart),
           replaceStartMenu: Boolean(msg.replaceStartMenu),
           notifyToastEnabled: msg.notifyToastEnabled !== false,
+          onboardingCompleted: Boolean(msg.onboardingCompleted),
+          version: typeof msg.version === "string" ? msg.version : "",
+          displayDpi: typeof msg.displayDpi === "number" ? msg.displayDpi : undefined,
+          displayScale: typeof msg.displayScale === "number" ? msg.displayScale : undefined,
+          uiScale: typeof msg.uiScale === "number" ? msg.uiScale : 1,
+          effectiveUiScale:
+            typeof msg.effectiveUiScale === "number" ? msg.effectiveUiScale : undefined,
           error: typeof msg.error === "string" ? msg.error : null,
+        });
+      } else if (msg?.type === "update_state") {
+        const nextRelease =
+          msg.release && typeof msg.release === "object"
+            ? (msg.release as UpdateReleaseInfo)
+            : null;
+        setUpdateState({
+          phase:
+            typeof msg.phase === "string"
+              ? (msg.phase as UpdateState["phase"])
+              : "idle",
+          currentVersion:
+            typeof msg.currentVersion === "string" ? msg.currentVersion : "",
+          skippedTag:
+            typeof msg.skippedTag === "string" ? msg.skippedTag : "",
+          downloaded: typeof msg.downloaded === "number" ? msg.downloaded : 0,
+          total: typeof msg.total === "number" ? msg.total : 0,
+          manual: Boolean(msg.manual),
+          error: typeof msg.error === "string" ? msg.error : null,
+          release: nextRelease,
         });
       } else if (msg?.type === "navigate_home") {
         setMenu(null);
@@ -327,7 +379,187 @@ export default function PinnedAppEntry() {
       <WidgetDockColumn side="left" highlightedId={highlightedWidget} />
 
       {/* 2. 中间主应用区（撑满剩余宽度；组件快速启动胶囊挂载于此容器底部，与应用列表等宽） */}
-      <div className="relative flex-1 min-w-0 h-full">
+      <div className="relative flex-1 min-w-0 h-full flex flex-col gap-1.5">
+        <AnimatePresence>
+          {kiteSettings.onboardingCompleted === false && (
+            <motion.div
+              key="kite-onboarding-bar"
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16 }}
+              className="shrink-0 flex items-center justify-between gap-2.5 px-3 py-2 rounded-[11px] text-[11.5px]"
+              style={{
+                background: "var(--kite-row-bg)",
+                border: "1px solid var(--kite-accent)",
+                color: "var(--kite-text-secondary)",
+              }}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ color: "var(--kite-accent)" }}
+                />
+                <span className="truncate">
+                  {resolvedLocale === "en" ? (
+                    <>
+                      Press <strong style={{ color: "var(--kite-text-primary)" }}>{kiteSettings.replaceStartMenu ? "Win" : "Win+S"}</strong> anytime or click the tray icon to toggle Kite
+                      {kiteSettings.version ? ` · v${kiteSettings.version}` : ""}
+                    </>
+                  ) : (
+                    <>
+                      欢迎使用 Kite{kiteSettings.version ? ` v${kiteSettings.version}` : ""}：按{" "}
+                      <strong style={{ color: "var(--kite-text-primary)" }}>
+                        {kiteSettings.replaceStartMenu ? "Win 键" : "Win+S"}
+                      </strong>{" "}
+                      或单击/双击托盘图标随时唤起，也可在设置中替换开始菜单
+                    </>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => postToRust({ type: "widget_action", action: "settings_open_modal" })}
+                  className="px-2 py-0.5 rounded-[6px] text-[11px] font-medium cursor-pointer"
+                  style={{
+                    background: "var(--kite-control-bg)",
+                    color: "var(--kite-text-primary)",
+                  }}
+                >
+                  {resolvedLocale === "en" ? "Settings" : "打开设置"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKiteSettings((prev) => ({ ...prev, onboardingCompleted: true }));
+                    postToRust({ type: "widget_action", action: "settings_dismiss_onboarding" });
+                  }}
+                  className="px-2 py-0.5 rounded-[6px] text-[11px] font-medium text-white cursor-pointer"
+                  style={{ background: "var(--kite-accent-solid)" }}
+                >
+                  {resolvedLocale === "en" ? "Got it" : "知道了"}
+                </button>
+                <button
+                  type="button"
+                  aria-label={resolvedLocale === "en" ? "Dismiss" : "关闭引导"}
+                  onClick={() => {
+                    setKiteSettings((prev) => ({ ...prev, onboardingCompleted: true }));
+                    postToRust({ type: "widget_action", action: "settings_dismiss_onboarding" });
+                  }}
+                  className="p-0.5 rounded-[5px] hover:bg-[var(--kite-surface-hover)] cursor-pointer"
+                  style={{ color: "var(--kite-text-muted)" }}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {updateState.release &&
+            !updateBannerDismissed &&
+            updateState.release.tag !== updateState.skippedTag &&
+            (updateState.phase === "available" ||
+              updateState.phase === "downloading" ||
+              updateState.phase === "verifying" ||
+              updateState.phase === "replacing") && (
+              <motion.div
+                key="kite-update-bar"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.16 }}
+                className="shrink-0 flex items-center justify-between gap-2.5 px-3 py-1.5 rounded-[11px] text-[11.5px]"
+                style={{
+                  background: "var(--kite-row-bg)",
+                  border: "1px solid var(--kite-accent)",
+                  color: "var(--kite-text-secondary)",
+                }}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <ArrowDownToLine
+                    className="w-3.5 h-3.5 shrink-0"
+                    style={{ color: "var(--kite-accent)" }}
+                  />
+                  <span className="truncate">
+                    {updateState.phase === "downloading" ? (
+                      resolvedLocale === "en" ? (
+                        <>Downloading {updateState.release.tag}...</>
+                      ) : (
+                        <>
+                          正在下载 {updateState.release.tag}
+                          {updateState.total > 0
+                            ? ` · ${Math.min(100, Math.round((updateState.downloaded / updateState.total) * 100))}%`
+                            : ""}
+                        </>
+                      )
+                    ) : updateState.phase === "verifying" ? (
+                      resolvedLocale === "en" ? "Verifying checksum..." : "正在校验 SHA256..."
+                    ) : updateState.phase === "replacing" ? (
+                      resolvedLocale === "en" ? "Restarting Kite..." : "校验通过，正在重启更新..."
+                    ) : resolvedLocale === "en" ? (
+                      <>
+                        New version{" "}
+                        <strong style={{ color: "var(--kite-text-primary)" }}>
+                          {updateState.release.tag}
+                        </strong>{" "}
+                        available
+                      </>
+                    ) : (
+                      <>
+                        发现新版本{" "}
+                        <strong style={{ color: "var(--kite-text-primary)" }}>
+                          {updateState.release.tag}
+                        </strong>
+                        （同意后才会下载）
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      postToRust({ type: "widget_action", action: "settings_open_modal" });
+                    }}
+                    className="px-2 py-0.5 rounded-[6px] text-[11px] font-medium text-white cursor-pointer"
+                    style={{ background: "var(--kite-accent-solid)" }}
+                  >
+                    {resolvedLocale === "en" ? "View update" : "查看更新"}
+                  </button>
+                  {updateState.phase === "available" && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        postToRust({
+                          type: "widget_action",
+                          action: "update_skip_version",
+                          text: updateState.release!.tag,
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded-[6px] text-[11px] cursor-pointer hover:bg-[var(--kite-surface-hover)]"
+                      style={{ color: "var(--kite-text-muted)" }}
+                    >
+                      {resolvedLocale === "en" ? "Skip" : "跳过"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={resolvedLocale === "en" ? "Dismiss" : "暂不提示"}
+                    onClick={() => setUpdateBannerDismissed(true)}
+                    className="p-0.5 rounded-[5px] hover:bg-[var(--kite-surface-hover)] cursor-pointer"
+                    style={{ color: "var(--kite-text-muted)" }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </motion.div>
+            )}
+        </AnimatePresence>
+
+        <div className="relative flex-1 min-h-0">
         {view === "pinned" ? (
           <PinnedGrid
             layout={layout}
@@ -358,6 +590,7 @@ export default function PinnedAppEntry() {
 
         {/* 底部横向组件快速启动收纳胶囊：位于应用列表下沿、底栏最小化应用上方 */}
         <WidgetLauncher onHighlightDock={handleHighlightDock} />
+        </div>
       </div>
 
       {/* 3. 右侧停靠大窗口（无组件时自动归 0） */}
@@ -386,6 +619,7 @@ export default function PinnedAppEntry() {
       <SettingsModal
         open={settingsOpen}
         settings={kiteSettings}
+        updateState={updateState}
         onToggleAutoStart={(enabled) =>
           postToRust({
             type: "widget_action",
@@ -406,6 +640,30 @@ export default function PinnedAppEntry() {
             action: "settings_set_notify_toast",
             value: enabled ? 1 : 0,
           })
+        }
+        onChangeUiScale={(scale) => {
+          setKiteSettings((prev) => ({ ...prev, uiScale: scale }));
+          postToRust({
+            type: "widget_action",
+            action: "settings_set_ui_scale",
+            value: scale,
+          });
+        }}
+        onCheckUpdate={() =>
+          postToRust({ type: "widget_action", action: "update_check" })
+        }
+        onDownloadUpdate={() =>
+          postToRust({ type: "widget_action", action: "update_download_apply" })
+        }
+        onSkipUpdate={(tag) =>
+          postToRust({
+            type: "widget_action",
+            action: "update_skip_version",
+            text: tag,
+          })
+        }
+        onOpenReleaseUrl={() =>
+          postToRust({ type: "widget_action", action: "update_open_release" })
         }
         onClose={() => setSettingsOpen(false)}
       />

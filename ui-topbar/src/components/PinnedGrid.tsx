@@ -720,6 +720,8 @@ export const PinnedGrid: React.FC<PinnedGridProps> = ({
               <img
                 src={app.iconUrl}
                 alt={app.name}
+                loading="lazy"
+                decoding="async"
                 draggable={false}
                 className="w-9 h-9 rounded-[8px] object-contain pointer-events-none"
               />
@@ -1286,7 +1288,7 @@ export const PinnedGrid: React.FC<PinnedGridProps> = ({
                 }}
               >
                 {app.iconUrl ? (
-                  <img src={app.iconUrl} alt="" className="w-7 h-7 object-contain" />
+                  <img src={app.iconUrl} alt="" loading="lazy" decoding="async" className="w-7 h-7 object-contain" />
                 ) : (
                   <AppWindow
                     className="w-5 h-5"
@@ -1413,6 +1415,8 @@ export const PinnedGrid: React.FC<PinnedGridProps> = ({
                             <img
                               src={app.iconUrl}
                               alt=""
+                              loading="lazy"
+                              decoding="async"
                               className="w-5 h-5 rounded-[4px] object-contain"
                             />
                           ) : (

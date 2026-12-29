@@ -11,12 +11,18 @@ use windows::Win32::System::Registry::{
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE_NAME: &str = "Kite";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KiteSettings {
     /// 是否替换系统开始菜单（方案 B：单击 Win 键 + 任务栏开始按钮点击接管）
     pub replace_start_menu: bool,
     /// 是否允许后台消息在屏幕底部弹出通知弹窗（默认开启；Kite 显示时自动静默）
     pub notify_toast_enabled: bool,
+    /// 是否已完成首次运行引导（未完成时非静默启动自动弹出面板并展示引导条）
+    pub onboarding_completed: bool,
+    /// 用户主动跳过的更新版本 tag（如 `v0.2.0`）
+    pub skipped_update_tag: String,
+    /// 用户自定义的界面与字体等比缩放倍率（0.9 ~ 1.5，默认 1.0）
+    pub ui_scale: f32,
 }
 
 impl Default for KiteSettings {
@@ -24,8 +30,18 @@ impl Default for KiteSettings {
         Self {
             replace_start_menu: false,
             notify_toast_enabled: true,
+            onboarding_completed: false,
+            skipped_update_tag: String::new(),
+            ui_scale: 1.0,
         }
     }
+}
+
+pub fn clamp_ui_scale(raw: f32) -> f32 {
+    if !raw.is_finite() {
+        return 1.0;
+    }
+    ((raw * 20.0).round() / 20.0).clamp(0.9, 1.5)
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -52,13 +68,28 @@ pub fn load_settings() -> KiteSettings {
         Some(crate::topbar_webview::JsonVal::Bool(b)) => *b,
         _ => true,
     };
+    let onboarding_completed = matches!(
+        crate::topbar_webview::obj_get(&obj, "onboardingCompleted"),
+        Some(crate::topbar_webview::JsonVal::Bool(true))
+    );
+    let skipped_update_tag = match crate::topbar_webview::obj_get(&obj, "skippedUpdateTag") {
+        Some(crate::topbar_webview::JsonVal::Str(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let ui_scale = match crate::topbar_webview::obj_get(&obj, "uiScale") {
+        Some(crate::topbar_webview::JsonVal::Num(n)) => clamp_ui_scale(*n as f32),
+        _ => 1.0,
+    };
     KiteSettings {
         replace_start_menu,
         notify_toast_enabled,
+        onboarding_completed,
+        skipped_update_tag,
+        ui_scale,
     }
 }
 
-pub fn save_settings(s: KiteSettings) {
+pub fn save_settings(s: &KiteSettings) {
     let Some(path) = settings_path() else {
         return;
     };
@@ -66,8 +97,12 @@ pub fn save_settings(s: KiteSettings) {
         let _ = std::fs::create_dir_all(parent);
     }
     let json = format!(
-        r#"{{"replaceStartMenu":{},"notifyToastEnabled":{}}}"#,
-        s.replace_start_menu, s.notify_toast_enabled
+        r#"{{"replaceStartMenu":{},"notifyToastEnabled":{},"onboardingCompleted":{},"skippedUpdateTag":{},"uiScale":{:.2}}}"#,
+        s.replace_start_menu,
+        s.notify_toast_enabled,
+        s.onboarding_completed,
+        crate::escape_json_str(&s.skipped_update_tag),
+        clamp_ui_scale(s.ui_scale)
     );
     if let Err(e) = std::fs::write(&path, json) {
         crate::log(&format!("[settings] write failed: {e}"));
@@ -135,7 +170,7 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
         let res = if enabled {
             let exe = preferred_autostart_exe()
                 .ok_or_else(|| "无法确定 Kite 可执行文件路径".to_string())?;
-            let quoted = format!("\"{exe}\"");
+            let quoted = format!("\"{exe}\" --silent");
             let data = crate::wide(&quoted);
             let bytes = std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 2);
             RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), 0, REG_SZ, Some(bytes))

@@ -12,8 +12,6 @@
   box-shadow:
     inset 0 1px 0 var(--kite-specular-top),
     var(--kite-shadow-popover);
-  backdrop-filter: var(--kite-backdrop-blur);
-  -webkit-backdrop-filter: var(--kite-backdrop-blur);
 }
 
 .kite-widget-icon-btn {

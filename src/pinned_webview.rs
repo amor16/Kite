@@ -8,15 +8,13 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3,
-    ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2, ICoreWebView2_3, ICoreWebView2Controller, ICoreWebView2Controller2,
     ICoreWebView2WebMessageReceivedEventArgs, COREWEBVIEW2_COLOR,
     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, COREWEBVIEW2_WEB_ERROR_STATUS,
 };
 use webview2_com::{
-    take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
-    WebMessageReceivedEventHandler,
+    take_pwstr, CreateCoreWebView2ControllerCompletedHandler, NavigationCompletedEventHandler,
+    TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, RECT};
@@ -26,8 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use crate::model::{AppEntry, AppState, GroupIconKind, PinLayoutApp, PinLayoutGroup};
 use crate::topbar_webview::{
-    ensure_user_data_dir, obj_get, parse_json, resolve_topbar_target, JsonVal, TopbarTarget,
-    VIRTUAL_HOST_NAME,
+    apply_memory_level, map_icon_virtual_host, obj_get, parse_json, resolve_topbar_target,
+    with_shared_environment, JsonVal, TopbarTarget, VIRTUAL_HOST_NAME,
 };
 
 pub const PINNED_X: f32 = 12.0;
@@ -37,6 +35,28 @@ pub const PINNED_H: f32 = 568.0;
 
 static READY: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+static CURRENT_ZOOM_BITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1.0_f64.to_bits());
+
+pub fn set_zoom_factor(zoom: f64) {
+    let z = zoom.clamp(0.85, 1.5);
+    CURRENT_ZOOM_BITS.store(z.to_bits(), Ordering::Release);
+    let controller =
+        PINNED_WV.with(|cell| cell.borrow().as_ref().map(|h| h.controller.clone()));
+    let Some(controller) = controller else {
+        return;
+    };
+    unsafe {
+        if let Err(e) = controller.SetZoomFactor(z) {
+            crate::log(&format!("[pinned] SetZoomFactor({z:.2}) failed: {e}"));
+        }
+    }
+}
+
+fn current_zoom() -> f64 {
+    f64::from_bits(CURRENT_ZOOM_BITS.load(Ordering::Acquire)).clamp(0.85, 1.5)
+}
 
 thread_local! {
     static PINNED_WV: RefCell<Option<PinnedHost>> = const { RefCell::new(None) };
@@ -127,7 +147,11 @@ pub fn is_ready() -> bool {
     READY.load(Ordering::Acquire)
 }
 
-/// 在主面板 `hwnd_panel` 上异步挂载固定分区 WebView2 子视图。
+pub fn is_suspended() -> bool {
+    SUSPENDED.load(Ordering::Acquire)
+}
+
+/// 在主面板 `hwnd_panel` 上异步挂载固定分区 WebView2 子视图（复用顶栏共享环境）。
 pub unsafe fn attach(hwnd_panel: HWND) {
     if STARTED.swap(true, Ordering::AcqRel) {
         return;
@@ -136,67 +160,44 @@ pub unsafe fn attach(hwnd_panel: HWND) {
         "[pinned] attach start hwnd={:#x}",
         hwnd_panel.0 as usize
     ));
-    let dir = match ensure_user_data_dir() {
-        Ok(d) => d,
-        Err(err) => {
-            crate::log(&format!("[pinned][ERROR] user_data_dir unavailable: {err}"));
-            return;
-        }
-    };
-    let dir_w = crate::wide(&dir);
-    let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
-        move |hr, environment| {
-            if let Err(e) = hr {
-                crate::log(&format!("[pinned][ERROR] WebView2 environment failed: {e}"));
-                return Ok(());
+    with_shared_environment(move |env_res| {
+        let environment = match env_res {
+            Ok(env) => env,
+            Err(err) => {
+                crate::log(&format!("[pinned][ERROR] {err}"));
+                return;
             }
-            let Some(environment) = environment else {
-                crate::log("[pinned][ERROR] WebView2 environment missing");
-                return Ok(());
-            };
-            crate::log("[pinned] WebView2 environment created");
-            let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
-                move |hr, controller| {
-                    if let Err(e) = hr {
-                        crate::log(&format!("[pinned][ERROR] WebView2 controller failed: {e}"));
-                        return Ok(());
+        };
+        let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |hr, controller| {
+                if let Err(e) = hr {
+                    crate::log(&format!("[pinned][ERROR] WebView2 controller failed: {e}"));
+                    return Ok(());
+                }
+                let Some(controller) = controller else {
+                    crate::log("[pinned][ERROR] WebView2 controller missing");
+                    return Ok(());
+                };
+                crate::log("[pinned] WebView2 controller created");
+                if let Err(detail) = unsafe { finish_controller(hwnd_panel, &controller) } {
+                    let host = PINNED_WV.with(|cell| cell.borrow_mut().take());
+                    READY.store(false, Ordering::Release);
+                    if host.is_none() {
+                        let _ = unsafe { controller.Close() };
                     }
-                    let Some(controller) = controller else {
-                        crate::log("[pinned][ERROR] WebView2 controller missing");
-                        return Ok(());
-                    };
-                    crate::log("[pinned] WebView2 controller created");
-                    if let Err(detail) = unsafe { finish_controller(hwnd_panel, &controller) } {
-                        let host = PINNED_WV.with(|cell| cell.borrow_mut().take());
-                        READY.store(false, Ordering::Release);
-                        if host.is_none() {
-                            let _ = unsafe { controller.Close() };
-                        }
-                        crate::log(&format!("[pinned][ERROR] {detail}"));
-                    }
-                    Ok(())
-                },
-            ));
-            if let Err(e) =
-                unsafe { environment.CreateCoreWebView2Controller(hwnd_panel, &ctrl_handler) }
-            {
-                crate::log(&format!(
-                    "[pinned][ERROR] CreateCoreWebView2Controller failed: {e}"
-                ));
-            }
-            Ok(())
-        },
-    ));
-    if let Err(e) = CreateCoreWebView2EnvironmentWithOptions(
-        PCWSTR::null(),
-        PCWSTR(dir_w.as_ptr()),
-        None::<&ICoreWebView2EnvironmentOptions>,
-        &handler,
-    ) {
-        crate::log(&format!(
-            "[pinned][ERROR] CreateCoreWebView2EnvironmentWithOptions failed: {e}"
+                    crate::log(&format!("[pinned][ERROR] {detail}"));
+                }
+                Ok(())
+            },
         ));
-    }
+        if let Err(e) =
+            unsafe { environment.CreateCoreWebView2Controller(hwnd_panel, &ctrl_handler) }
+        {
+            crate::log(&format!(
+                "[pinned][ERROR] CreateCoreWebView2Controller failed: {e}"
+            ));
+        }
+    });
 }
 
 pub unsafe fn resize_to_panel(hwnd_panel: HWND, dpi: f32) {
@@ -211,14 +212,98 @@ pub unsafe fn resize_to_panel(hwnd_panel: HWND, dpi: f32) {
     }
 }
 
+unsafe fn resume_webview_if_needed(webview: &ICoreWebView2) {
+    if SUSPENDED.swap(false, Ordering::AcqRel) {
+        if let Ok(wv3) = webview.cast::<ICoreWebView2_3>() {
+            if let Err(e) = wv3.Resume() {
+                crate::log(&format!("[pinned] Resume failed: {e}"));
+            } else {
+                crate::log("[pinned] resumed from suspend");
+            }
+        }
+    }
+}
+
 pub unsafe fn set_visible(visible: bool) {
-    let controller =
-        PINNED_WV.with(|cell| cell.borrow().as_ref().map(|h| h.controller.clone()));
-    let Some(controller) = controller else {
+    let info = PINNED_WV.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|h| (h.controller.clone(), h.webview.clone()))
+    });
+    let Some((controller, webview)) = info else {
         return;
     };
+    if visible {
+        resume_webview_if_needed(&webview);
+    }
     if let Err(e) = controller.SetIsVisible(visible) {
         crate::log(&format!("[pinned] SetIsVisible({visible}) failed: {e}"));
+    }
+}
+
+pub unsafe fn resume_for_foreground(visible: bool) {
+    let info = PINNED_WV.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|h| (h.controller.clone(), h.webview.clone()))
+    });
+    let Some((controller, webview)) = info else {
+        return;
+    };
+    resume_webview_if_needed(&webview);
+    apply_memory_level(&webview, false, "pinned");
+    let _ = controller.SetIsVisible(visible);
+}
+
+pub unsafe fn enter_background_low_mem() {
+    let info = PINNED_WV.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|h| (h.controller.clone(), h.webview.clone()))
+    });
+    let Some((controller, webview)) = info else {
+        return;
+    };
+    let _ = controller.SetIsVisible(false);
+    apply_memory_level(&webview, true, "pinned");
+}
+
+pub unsafe fn suspend_for_background() {
+    if !is_ready() || SUSPENDED.load(Ordering::Acquire) || crate::is_panel_visible() {
+        return;
+    }
+    let info = PINNED_WV.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|h| (h.controller.clone(), h.webview.clone()))
+    });
+    let Some((controller, webview)) = info else {
+        return;
+    };
+    let _ = controller.SetIsVisible(false);
+    apply_memory_level(&webview, true, "pinned");
+    let Ok(wv3) = webview.cast::<ICoreWebView2_3>() else {
+        return;
+    };
+    let wv_clone = webview.clone();
+    let handler = TrySuspendCompletedHandler::create(Box::new(move |hr, is_successful| {
+        if hr.is_ok() && is_successful {
+            if crate::is_panel_visible() {
+                let _ = unsafe { wv_clone.cast::<ICoreWebView2_3>().and_then(|w| w.Resume()) };
+                SUSPENDED.store(false, Ordering::Release);
+            } else {
+                SUSPENDED.store(true, Ordering::Release);
+                crate::log("[pinned] TrySuspend succeeded");
+            }
+        } else {
+            crate::log(&format!(
+                "[pinned] TrySuspend skipped/failed hr={hr:?} ok={is_successful}"
+            ));
+        }
+        Ok(())
+    }));
+    if let Err(e) = wv3.TrySuspend(&handler) {
+        crate::log(&format!("[pinned] TrySuspend call failed: {e}"));
     }
 }
 
@@ -339,8 +424,10 @@ unsafe fn finish_controller(
         .SetAreDefaultContextMenusEnabled(false)
         .map_err(|e| format!("SetAreDefaultContextMenusEnabled failed: {e}"))?;
 
+    let initial_zoom = current_zoom();
+    let _ = controller.SetZoomFactor(initial_zoom);
     let dpi = GetDpiForWindow(hwnd_panel).max(96) as f32;
-    let bounds = pinned_bounds(hwnd_panel, dpi);
+    let bounds = pinned_bounds(hwnd_panel, dpi * initial_zoom as f32);
     controller
         .SetBounds(bounds)
         .map_err(|e| format!("SetBounds failed: {e}"))?;
@@ -396,6 +483,7 @@ unsafe fn finish_controller(
         )
         .map_err(|e| format!("add_NavigationCompleted failed: {e}"))?;
 
+    map_icon_virtual_host(&webview, "pinned");
     let target = resolve_topbar_target()?;
     let url = match &target {
         TopbarTarget::DistDir(dir) => {
@@ -477,6 +565,9 @@ unsafe fn handle_web_message(hwnd_panel: HWND, args: &ICoreWebView2WebMessageRec
             crate::webview_took_over_tabs();
             crate::sync_pinned_webview_data();
             crate::push_saved_widgets_layout("pinned");
+            crate::push_settings_state_public();
+            crate::push_update_state_public();
+            crate::schedule_background_suspend_if_hidden();
         }
         Ok(PinnedMsg::LaunchApp { id, path, admin }) => {
             crate::log(&format!("[pinned] launch_app id={id} admin={admin}"));
@@ -595,7 +686,7 @@ fn build_init_payload(
         id: crate::pins::key_for_target(&entry.target),
         name: entry.name.clone(),
         path: entry.target.clone(),
-        icon_url: crate::apps::icon_data_url_for(&entry.target),
+        icon_url: crate::apps::icon_url_for(&entry.target),
         meta: None,
     };
     let pinned_keys: HashSet<&str> = state.start_pins.iter().map(|p| p.key.as_str()).collect();
@@ -629,7 +720,7 @@ fn build_init_payload(
             id: key,
             name: app.name.clone(),
             path: app.lnk_path.clone(),
-            icon_url: crate::apps::icon_data_url_for(&app.lnk_path),
+            icon_url: crate::apps::icon_url_for(&app.lnk_path),
             meta: Some(AllAppMeta {
                 section: app.section,
                 sort_key: app.sort_key.clone(),
@@ -647,7 +738,7 @@ fn build_init_payload(
             id: pin.key.clone(),
             name: pin.name.clone(),
             path: pin.target.clone(),
-            icon_url: crate::apps::icon_data_url_for(&pin.target),
+            icon_url: crate::apps::icon_url_for(&pin.target),
             meta: None,
         });
     }

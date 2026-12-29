@@ -112,6 +112,7 @@ struct PendingPlay {
 }
 
 enum SmtcCmd {
+    Refresh,
     Action { command: String },
     SelectSession { session_id: String },
     SelectAppSource {
@@ -339,8 +340,10 @@ pub fn start_worker() {
 
             let wait = if wctx.pending_play.is_some() {
                 Duration::from_millis(400)
-            } else {
+            } else if crate::is_panel_visible() {
                 Duration::from_millis(800)
+            } else {
+                Duration::from_secs(8)
             };
 
             match rx.recv_timeout(wait) {
@@ -349,17 +352,29 @@ pub fn start_worker() {
                     while let Ok(more) = rx.try_recv() {
                         cmds.push(more);
                     }
+                    let mut had_action = false;
                     for cmd in cmds {
+                        if !matches!(cmd, SmtcCmd::Refresh) {
+                            had_action = true;
+                        }
                         handle_cmd(manager.as_ref(), &mut wctx, cmd);
                     }
-                    // 执行后给系统/播放器一点反应时间，再立刻刷新一次快照
-                    std::thread::sleep(Duration::from_millis(80));
+                    if had_action {
+                        // 执行后给系统/播放器一点反应时间，再立刻刷新一次快照
+                        std::thread::sleep(Duration::from_millis(80));
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
     });
+}
+
+pub fn request_refresh() {
+    if let Some(tx) = CMD_TX.get() {
+        let _ = tx.send(SmtcCmd::Refresh);
+    }
 }
 
 pub fn send_command(command: &str) {
@@ -590,6 +605,7 @@ fn handle_cmd(
     cmd: SmtcCmd,
 ) {
     match cmd {
+        SmtcCmd::Refresh => {}
         SmtcCmd::SelectSession { session_id } => {
             wctx.pending_play = None;
             wctx.launch_status.clear();
@@ -1512,9 +1528,63 @@ fn extract_thumbnail_data_url(
     }
     let mut buf = vec![0u8; loaded as usize];
     reader.ReadBytes(&mut buf).ok()?;
+    let ext = detect_image_ext(&buf);
+    if let Ok(dir) = crate::apps::icon_cache_dir() {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in &buf {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        let file_name = format!("cover_{hash:016x}.{ext}");
+        let file_path = PathBuf::from(&dir).join(&file_name);
+        if !file_path.is_file() {
+            let _ = std::fs::write(&file_path, &buf);
+            // 清理多余旧封面缓存（保留最新 8 张），防止磁盘堆积
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                let mut covers: Vec<(std::time::SystemTime, PathBuf)> = entries
+                    .flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if !name.starts_with("cover_") {
+                            return None;
+                        }
+                        let mtime = e
+                            .metadata()
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .unwrap_or(std::time::UNIX_EPOCH);
+                        Some((mtime, e.path()))
+                    })
+                    .collect();
+                if covers.len() > 8 {
+                    covers.sort_by(|a, b| b.0.cmp(&a.0));
+                    for (_, old) in covers.into_iter().skip(8) {
+                        let _ = std::fs::remove_file(old);
+                    }
+                }
+            }
+        }
+        return Some(format!(
+            "https://{}/{}",
+            crate::apps::ICON_VIRTUAL_HOST,
+            file_name
+        ));
+    }
     let mime = detect_image_mime(&buf);
     let b64 = base64_encode(&buf);
     Some(format!("data:{mime};base64,{b64}"))
+}
+
+fn detect_image_ext(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        "png"
+    }
 }
 
 fn detect_image_mime(bytes: &[u8]) -> &'static str {

@@ -127,16 +127,26 @@ pub fn start_worker() {
         ));
 
         let mut keep_awake = false;
+        let mut has_polled_once = false;
         let mut last_poll = Instant::now() - Duration::from_secs(60);
 
         loop {
             let now = Instant::now();
-            if now.duration_since(last_poll) >= Duration::from_secs(3) {
+            let visible = crate::is_panel_visible();
+            if (!has_polled_once)
+                || (visible && now.duration_since(last_poll) >= Duration::from_secs(3))
+            {
                 poll_and_store(wmi.as_ref(), keep_awake);
                 last_poll = now;
+                has_polled_once = true;
             }
 
-            match rx.recv_timeout(Duration::from_millis(250)) {
+            let wait = if visible {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs(30)
+            };
+            match rx.recv_timeout(wait) {
                 Ok(cmd) => {
                     // 合并短时间连续拖动产生的同类亮度/音量命令，只执行最新值
                     let mut pending = vec![cmd];
@@ -344,9 +354,18 @@ fn poll_and_store(wmi: Option<&IWbemServices>, keep_awake: bool) {
     snap.keep_awake = keep_awake;
 
     if let Ok(mut g) = state_lock().lock() {
-        let changed = *g != snap;
+        let log_changed = g.brightness != snap.brightness
+            || g.brightness_supported != snap.brightness_supported
+            || g.volume != snap.volume
+            || g.muted != snap.muted
+            || g.wifi != snap.wifi
+            || g.wifi_connected != snap.wifi_connected
+            || g.wifi_ssid != snap.wifi_ssid
+            || g.bluetooth != snap.bluetooth
+            || g.battery_charging != snap.battery_charging
+            || g.battery_percent.abs_diff(snap.battery_percent) >= 5;
         *g = snap.clone();
-        if changed {
+        if log_changed {
             crate::log(&format!(
                 "[controls] state brightness={}({}) vol={}(mute={}) wifi={}({}) conn={}({:?},{}%) bt={}({}) bat={}%(has={},chg={})",
                 snap.brightness,

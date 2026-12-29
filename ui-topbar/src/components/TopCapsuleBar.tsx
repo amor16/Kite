@@ -55,6 +55,7 @@ export interface TopCapsuleBarProps {
   onLaunchApp?: (app: LocalAppItem) => void;
   onLogoClick?: () => void;
   localApps?: LocalAppItem[];
+  appVersion?: string;
 }
 
 const DRAG_THRESHOLD = 8;
@@ -64,6 +65,7 @@ export const TopCapsuleBar: React.FC<TopCapsuleBarProps> = ({
   onLaunchApp,
   onLogoClick,
   localApps = [],
+  appVersion = "",
 }) => {
   const { resolvedLocale } = usePrefsStore();
   const t = useMemo(() => createTranslator(resolvedLocale), [resolvedLocale]);
@@ -99,8 +101,37 @@ export const TopCapsuleBar: React.FC<TopCapsuleBarProps> = ({
   }, []);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const stopClock = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startClock = () => {
+      if (timer !== null) return;
+      setNow(new Date());
+      timer = window.setInterval(() => setNow(new Date()), 1000);
+    };
+    if (!document.hidden) {
+      startClock();
+    }
+    const onVisChange = () => {
+      if (document.hidden) stopClock();
+      else startClock();
+    };
+    const onPanelVis = (ev: Event) => {
+      const visible = (ev as CustomEvent<{ visible?: boolean }>).detail?.visible;
+      if (visible === false) stopClock();
+      else if (visible === true) startClock();
+    };
+    document.addEventListener("visibilitychange", onVisChange);
+    window.addEventListener("kite:panel-visibility", onPanelVis);
+    return () => {
+      stopClock();
+      document.removeEventListener("visibilitychange", onVisChange);
+      window.removeEventListener("kite:panel-visibility", onPanelVis);
+    };
   }, []);
 
   useEffect(() => {
@@ -428,11 +459,12 @@ export const TopCapsuleBar: React.FC<TopCapsuleBarProps> = ({
           <button
             type="button"
             onClick={handleLogoClick}
-            title={t("logo.homeTitle")}
+            title={appVersion ? `${t("logo.homeTitle")} (v${appVersion})` : t("logo.homeTitle")}
             aria-label={t("logo.homeTitle")}
             className="kite-logo-btn"
           >
-            <KiteLogo size={24} />
+            <KiteLogo size={20} />
+            {appVersion && <span className="kite-logo-version">v{appVersion}</span>}
           </button>
           <span aria-hidden className="kite-logo-divider" />
 

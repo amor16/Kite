@@ -296,7 +296,10 @@ pub struct AppState {
     pub loose_pins: Vec<AppEntry>,
     pub pins_ready: bool,
     /// 已有 Kite 自己的固定存档，或首次导入已完成
+    /// 是否已完成首次开始菜单固定项导入（存档 `start-pins.txt` 存在时为 true）
     pub pins_imported: bool,
+    /// 首次导入返回空列表、正在等待 `installed_apps` 就绪后填充默认常用应用
+    pub pins_awaiting_fallback: bool,
     pub pin_scroll: f32,
     pub draft: Option<GroupDraft>,
     pub drag: Option<DragGhost>,
@@ -396,6 +399,7 @@ impl AppState {
             loose_pins: Vec::new(),
             pins_ready: false,
             pins_imported: false,
+            pins_awaiting_fallback: false,
             pin_scroll: 0.0,
             draft: None,
             drag: None,
@@ -567,6 +571,7 @@ impl AppState {
     }
 
     /// 首次从系统开始菜单导入的固定列表。已经有存档时忽略。
+    /// 若系统确实无固定项且应用扫描已就绪，则自动挑选常见已安装应用做兜底。
     pub fn apply_initial_pins(&mut self, mut incoming: Vec<crate::pins::StartPin>) {
         if self.pins_imported {
             return;
@@ -576,6 +581,24 @@ impl AppState {
                 incoming.push(pin.clone());
             }
         }
+        if incoming.is_empty() {
+            if !self.apps_ready {
+                // 等待应用扫描完成后再做智能默认兜底，避免把空列表永久写死
+                self.pins_awaiting_fallback = true;
+                crate::log("[pins] initial import empty, awaiting apps scan for fallback");
+                return;
+            }
+            incoming = crate::pins::pick_default_pins(&self.installed_apps);
+            crate::log(&format!(
+                "[pins] initial import empty, using {} fallback default pins",
+                incoming.len()
+            ));
+            if incoming.is_empty() {
+                // 应用列表也为空时不锁死存档，下次启动再试
+                return;
+            }
+        }
+        self.pins_awaiting_fallback = false;
         self.pins_imported = true;
         crate::pins::save_pins(&incoming);
         let known: std::collections::HashSet<&str> =
@@ -919,8 +942,8 @@ impl AppState {
             .enumerate()
             .filter(|(_, app)| {
                 let pass = match self.all_filter {
-                    AllAppFilter::All => true,
-                    AllAppFilter::Recent => app.recent,
+                    AllAppFilter::All => !app.system,
+                    AllAppFilter::Recent => app.recent && !app.system,
                     AllAppFilter::System => app.system,
                 };
                 if !pass {
@@ -955,6 +978,10 @@ impl AppState {
         let changed = !self.apps_ready || self.installed_apps != apps;
         self.installed_apps = apps;
         self.apps_ready = true;
+        if self.pins_awaiting_fallback && !self.pins_imported {
+            self.apply_initial_pins(Vec::new());
+            return true;
+        }
         if changed {
             self.rebuild_pinned_view();
         }

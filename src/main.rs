@@ -26,6 +26,7 @@ mod sysmon;
 mod topbar_webview;
 mod tray;
 mod tray_proxy;
+mod updater;
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
@@ -33,7 +34,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -54,8 +55,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::Memory::{
+    SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS,
+};
 use windows::Win32::System::Threading::{
-    AttachThreadInput, CreateMutexW, GetCurrentProcessId, GetCurrentThreadId,
+    AttachThreadInput, CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
@@ -77,15 +81,15 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BeginDeferWindowPos, CreatePopupMenu, CreateWindowExW, DeferWindowPos,
     DeregisterShellHookWindow, DestroyMenu, DestroyWindow, DispatchMessageW, EndDeferWindowPos,
-    GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongW,
+    FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongW,
     GetWindowTextLengthW, GetWindowThreadProcessId, LoadCursorW, LoadIconW, PeekMessageW,
     PostMessageW, PostQuitMessage, RegisterClassW, KillTimer, RegisterShellHookWindow,
     RegisterWindowMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
     TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HDWP,
     HMENU, HSHELL_WINDOWACTIVATED, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-    IsWindowVisible, MF_STRING, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNA, TPM_RETURNCMD, WA_INACTIVE,
-    WM_ACTIVATE, WM_CHAR,
+    IsWindowVisible, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PM_REMOVE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNA,
+    TPM_RETURNCMD, WA_INACTIVE, WM_ACTIVATE, WM_CHAR,
     WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_IME_STARTCOMPOSITION,
     WM_KEYDOWN, HTTRANSPARENT, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SIZE, WM_TIMER,
@@ -107,7 +111,10 @@ use crate::tray_proxy::WM_KITE_TRAY_UPDATED;
 const TIMER_TICK_ID: usize = 1;
 const TIMER_QUIT_ID: usize = 2;
 const TIMER_HOLD_ID: usize = 7;
+const TIMER_SUSPEND_ID: usize = 8;
 const HOLD_MS: u32 = 420;
+const SUSPEND_DELAY_MS: u32 = 2500;
+const MAX_LOG_BYTES: u64 = 1024 * 1024;
 const ANIM_OPEN_DURATION_MS: f32 = 230.0;
 const ANIM_CLOSE_DURATION_MS: f32 = 170.0;
 const HSHELL_FLASH: usize = 0x8006;
@@ -115,9 +122,43 @@ const HSHELL_RUDEAPPACTIVATED: usize = 0x8004;
 const WM_KITE_TRAY: u32 = 0x8000 + 20;
 const KITE_TRAY_ID: u32 = 1;
 const KITE_TRAY_EXIT: usize = 1;
+const KITE_TRAY_OPEN: usize = 2;
+const KITE_TRAY_SETTINGS: usize = 3;
+const KITE_TRAY_VERSION: usize = 4;
+const KITE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 static WM_SHELLHOOK: AtomicU32 = AtomicU32::new(0);
 static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+static PANEL_VISIBLE: AtomicBool = AtomicBool::new(false);
+static PENDING_PINNED_SYNC: AtomicBool = AtomicBool::new(false);
+static PENDING_CLIPBOARD_SYNC: AtomicBool = AtomicBool::new(false);
+static LAST_TRAY_TOGGLE: OnceLock<std::sync::Mutex<Option<Instant>>> = OnceLock::new();
+
+pub fn is_panel_visible() -> bool {
+    PANEL_VISIBLE.load(Ordering::Acquire)
+}
+
+unsafe fn trim_self_working_set() {
+    let _ = SetProcessWorkingSetSizeEx(
+        GetCurrentProcess(),
+        usize::MAX,
+        usize::MAX,
+        SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+    );
+}
+
+/// 当 WebView2 就绪且面板当前不可见时，安排延迟进入低内存+挂起状态。
+pub fn schedule_background_suspend_if_hidden() {
+    if is_panel_visible() {
+        return;
+    }
+    let topbar = CTX.with(|cell| cell.borrow().as_ref().map(|c| c.hwnd_topbar));
+    if let Some(tb) = topbar {
+        unsafe {
+            let _ = SetTimer(tb, TIMER_SUSPEND_ID, SUSPEND_DELAY_MS, None);
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnimDir {
@@ -165,6 +206,8 @@ struct AppCtx {
     hwnd_panel: HWND,
     visible: bool,
     current_dpi: f32,
+    ui_scale: f32,
+    effective_ui_scale: f32,
     dock_left: bool,
     dock_right: bool,
     last_mon: Option<RECT>,
@@ -217,18 +260,28 @@ fn wide(s: &str) -> Vec<u16> {
 fn log_file_path() -> &'static PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| {
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let path = if let Ok(local) = std::env::var("LOCALAPPDATA") {
             let dir = PathBuf::from(local).join("Kite");
             if std::fs::create_dir_all(&dir).is_ok() {
-                return dir.join("kite.log");
+                dir.join("kite.log")
+            } else {
+                PathBuf::from("kite.log")
+            }
+        } else if let Ok(exe) = std::env::current_exe() {
+            exe.parent()
+                .map(|p| p.join("kite.log"))
+                .unwrap_or_else(|| PathBuf::from("kite.log"))
+        } else {
+            PathBuf::from("kite.log")
+        };
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > MAX_LOG_BYTES {
+                let prev = path.with_extension("log.prev");
+                let _ = std::fs::remove_file(&prev);
+                let _ = std::fs::rename(&path, &prev);
             }
         }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                return parent.join("kite.log");
-            }
-        }
-        PathBuf::from("kite.log")
+        path
     })
 }
 
@@ -245,6 +298,8 @@ pub fn log(msg: &str) {
 struct CliOpts {
     secs: u64,
     show_on_start: bool,
+    silent: bool,
+    post_update: bool,
 }
 
 fn parse_cli() -> CliOpts {
@@ -252,6 +307,8 @@ fn parse_cli() -> CliOpts {
     let mut opts = CliOpts {
         secs: 0, // 默认常驻，退出后立刻还原系统原状
         show_on_start: false,
+        silent: false,
+        post_update: false,
     };
     let mut i = 1;
     while i < args.len() {
@@ -264,6 +321,12 @@ fn parse_cli() -> CliOpts {
             }
             "--show" => {
                 opts.show_on_start = true;
+            }
+            "--silent" => {
+                opts.silent = true;
+            }
+            "--post-update" => {
+                opts.post_update = true;
             }
             _ => {}
         }
@@ -369,7 +432,7 @@ unsafe fn px_to_dip(lparam: LPARAM) -> (f32, f32) {
     let dpi = CTX.with(|cell| {
         cell.borrow()
             .as_ref()
-            .map(|c| c.current_dpi)
+            .map(|c| c.current_dpi * c.effective_ui_scale)
             .unwrap_or(96.0)
     });
     (x_px * 96.0 / dpi, y_px * 96.0 / dpi)
@@ -555,6 +618,8 @@ unsafe fn finish_open_anim(hwnd_topbar: HWND, hwnd_panel: HWND, geom: PanelGeom)
 unsafe fn finish_close_anim(hwnd_topbar: HWND, hwnd_panel: HWND) {
     let _ = ShowWindow(hwnd_topbar, SW_HIDE);
     let _ = ShowWindow(hwnd_panel, SW_HIDE);
+    let _ = KillTimer(hwnd_topbar, TIMER_TICK_ID);
+    PANEL_VISIBLE.store(false, Ordering::Release);
     CTX.with(|cell| {
         if let Some(ctx) = cell.borrow_mut().as_mut() {
             ctx.visible = false;
@@ -569,7 +634,12 @@ unsafe fn finish_close_anim(hwnd_topbar: HWND, hwnd_panel: HWND) {
     });
     pinned_webview::push_raw_json(r#"{"type":"close_widget_launcher"}"#);
     pinned_webview::push_raw_json(r#"{"type":"close_power_menu"}"#);
-    log("[hide] panels hidden");
+    push_json_to_both_webviews(r#"{"type":"panel_visibility","visible":false}"#);
+    topbar_webview::enter_background_low_mem();
+    pinned_webview::enter_background_low_mem();
+    apps::trim_memory_caches();
+    let _ = SetTimer(hwnd_topbar, TIMER_SUSPEND_ID, SUSPEND_DELAY_MS, None);
+    log("[hide] panels hidden (low-mem scheduled)");
 }
 
 unsafe fn tick_panel_anim() {
@@ -606,6 +676,25 @@ unsafe fn tick_panel_anim() {
         AnimDir::Opening => finish_open_anim(hwnd_topbar, hwnd_panel, geom),
         AnimDir::Closing => finish_close_anim(hwnd_topbar, hwnd_panel),
     }
+}
+
+fn compute_effective_ui_scale(
+    wa: RECT,
+    mon_dpi: f32,
+    desired_scale: f32,
+    dock_left: bool,
+    dock_right: bool,
+) -> f32 {
+    let base_scale = (mon_dpi / 96.0).max(1.0);
+    let desired_w = PANEL_W
+        + if dock_left { DOCK_COL_EXTRA_W } else { 0.0 }
+        + if dock_right { DOCK_COL_EXTRA_W } else { 0.0 };
+    let desired_h = TOPBAR_CAPSULE_PAD_TOP + TOPBAR_CAPSULE_H + WINDOW_GAP + PANEL_H;
+    let avail_w = ((wa.right - wa.left) as f32 / base_scale - 24.0).max(320.0);
+    let avail_h = ((wa.bottom - wa.top) as f32 / base_scale - 24.0).max(320.0);
+    let max_fit = (avail_w / desired_w).min(avail_h / desired_h);
+    let desired = settings::clamp_ui_scale(desired_scale);
+    desired.min(max_fit).clamp(0.75, 1.5)
 }
 
 fn compute_panel_geom(
@@ -765,6 +854,7 @@ unsafe fn show_panels() {
     let mut missing_pids: Vec<u32> = Vec::new();
     let mut dock_left = false;
     let mut dock_right = false;
+    let mut eff_scale = 1.0_f32;
     let hwnds = CTX.with(|cell| {
         let mut guard = cell.borrow_mut();
         let ctx = guard.as_mut()?;
@@ -785,6 +875,8 @@ unsafe fn show_panels() {
         ctx.state.active_input = ActiveInput::Search;
         ctx.state.caret_visible = true;
         ctx.current_dpi = dpi;
+        eff_scale = compute_effective_ui_scale(wa, dpi, ctx.ui_scale, ctx.dock_left, ctx.dock_right);
+        ctx.effective_ui_scale = eff_scale;
         ctx.last_mon = Some(mon);
         ctx.last_wa = Some(wa);
         ctx.visible = true;
@@ -805,10 +897,14 @@ unsafe fn show_panels() {
         return;
     };
 
-    let (effective_w, geom) = compute_panel_geom(mon, wa, dpi, left_aligned, dock_left, dock_right);
+    let eff_dpi = dpi * eff_scale;
+    topbar_webview::set_zoom_factor(eff_scale as f64);
+    pinned_webview::set_zoom_factor(eff_scale as f64);
+    let (effective_w, geom) =
+        compute_panel_geom(mon, wa, eff_dpi, left_aligned, dock_left, dock_right);
     let host_w = geom.top_w;
     let host_h = geom.top_h;
-    let capsule_span = ((TOPBAR_CAPSULE_PAD_TOP + TOPBAR_CAPSULE_H) * (dpi / 96.0)).round() as i32;
+    let capsule_span = ((TOPBAR_CAPSULE_PAD_TOP + TOPBAR_CAPSULE_H) * (eff_dpi / 96.0)).round() as i32;
     let slide_px = geom.slide_px;
     CTX.with(|cell| {
         if let Some(ctx) = cell.borrow_mut().as_mut() {
@@ -817,9 +913,15 @@ unsafe fn show_panels() {
     });
 
     // 3) 先将双窗置于屏幕外并同步完成首帧离屏渲染，再启动计时器避免首帧卡顿
+    PANEL_VISIBLE.store(true, Ordering::Release);
+    let _ = KillTimer(hwnd_topbar, TIMER_SUSPEND_ID);
+    let _ = SetTimer(hwnd_topbar, TIMER_TICK_ID, 500, None);
     place_panels_initial(&geom, hwnd_topbar, hwnd_panel, slide_px);
-    pinned_webview::resize_to_panel(hwnd_panel, dpi);
-    pinned_webview::set_visible(is_pinned_tab_active());
+    topbar_webview::resume_for_foreground();
+    pinned_webview::resume_for_foreground(is_pinned_tab_active());
+    topbar_webview::resize_to_client(hwnd_topbar);
+    pinned_webview::resize_to_panel(hwnd_panel, eff_dpi);
+    push_json_to_both_webviews(r#"{"type":"panel_visibility","visible":true}"#);
     let _ = ShowWindow(hwnd_panel, SW_SHOWNA);
     let _ = ShowWindow(hwnd_topbar, SW_SHOWNA);
     invalidate_both_hwnds(hwnd_topbar, hwnd_panel);
@@ -861,17 +963,26 @@ unsafe fn show_panels() {
             });
         }
     });
+    if PENDING_PINNED_SYNC.swap(false, Ordering::AcqRel) {
+        sync_pinned_webview_data();
+    }
+    if PENDING_CLIPBOARD_SYNC.swap(false, Ordering::AcqRel) {
+        push_clipboard_update();
+    }
     request_pins_import_if_needed(hwnd_panel);
     controls::request_refresh();
+    smtc::request_refresh();
     push_controls_update();
+    push_smtc_update();
+    push_sysmon_update();
 }
 
-/// 只有还没做过首次导入时才读一次系统开始菜单；之后固定列表完全由 Kite 维护。
+/// 只有还没做过首次导入且未处于等待兜底状态时才读一次系统开始菜单；之后固定列表完全由 Kite 维护。
 fn request_pins_import_if_needed(hwnd_panel: HWND) {
     let need = CTX.with(|cell| {
         cell.borrow()
             .as_ref()
-            .map(|ctx| !ctx.state.pins_imported)
+            .map(|ctx| !ctx.state.pins_imported && !ctx.state.pins_awaiting_fallback)
             .unwrap_or(true)
     });
     if need {
@@ -928,7 +1039,8 @@ unsafe fn sync_overlay_tip() {
         if !ctx.visible || matches!(ctx.anim.as_ref().map(|a| a.dir), Some(AnimDir::Closing)) {
             return None;
         }
-        let scale = ctx.current_dpi.max(96.0) / 96.0;
+        let eff_dpi = ctx.current_dpi.max(96.0) * ctx.effective_ui_scale;
+        let scale = eff_dpi / 96.0;
         let mut origin = POINT { x: 0, y: 0 };
         let _ = ClientToScreen(ctx.hwnd_panel, &mut origin);
         let panel_w_px = (ctx.state.panel_width * scale).round() as i32;
@@ -958,7 +1070,7 @@ unsafe fn sync_overlay_tip() {
                             max_screen_x: max_x,
                             text: label,
                             theme: ctx.state.theme,
-                            dpi: ctx.current_dpi,
+                            dpi: eff_dpi,
                             is_toast: false,
                         });
                     }
@@ -978,7 +1090,7 @@ unsafe fn sync_overlay_tip() {
                             max_screen_x: max_x,
                             text: format!("向前翻看（左侧还有 {} 个，支持滚轮）", l.tray_hidden_left),
                             theme: ctx.state.theme,
-                            dpi: ctx.current_dpi,
+                            dpi: eff_dpi,
                             is_toast: false,
                         });
                     }
@@ -998,7 +1110,7 @@ unsafe fn sync_overlay_tip() {
                             max_screen_x: max_x,
                             text: format!("向后翻看（右侧还有 {} 个，支持滚轮）", l.tray_hidden_right),
                             theme: ctx.state.theme,
-                            dpi: ctx.current_dpi,
+                            dpi: eff_dpi,
                             is_toast: false,
                         });
                     }
@@ -1020,7 +1132,7 @@ unsafe fn sync_overlay_tip() {
                     max_screen_x: max_x,
                     text: clean.to_string(),
                     theme: ctx.state.theme,
-                    dpi: ctx.current_dpi,
+                    dpi: eff_dpi,
                     is_toast: true,
                 });
             }
@@ -1087,6 +1199,10 @@ pub fn is_pinned_tab_active() -> bool {
 }
 
 pub fn sync_pinned_webview_data() {
+    if !is_panel_visible() && (pinned_webview::is_suspended() || topbar_webview::is_suspended()) {
+        PENDING_PINNED_SYNC.store(true, Ordering::Release);
+        return;
+    }
     CTX.with(|cell| {
         if let Some(ctx) = cell.borrow().as_ref() {
             unsafe {
@@ -1095,6 +1211,12 @@ pub fn sync_pinned_webview_data() {
         }
     });
     push_topbar_apps();
+}
+
+/// 将当前 Kite 版本号推送给顶栏（用于在左上角 Logo 下方展示）。
+pub fn push_topbar_meta() {
+    let json = format!(r#"{{"type":"topbar_meta","version":"{KITE_VERSION}"}}"#);
+    topbar_webview::push_raw_json(&json);
 }
 
 /// 将本机真实应用清单推送给顶栏搜索框，避免前端硬编码默认应用列表。
@@ -1119,7 +1241,7 @@ pub fn push_topbar_apps() {
                 escape_json_str(name),
                 escape_json_str(path)
             ));
-            match apps::icon_data_url_for(path) {
+            match apps::icon_url_for(path) {
                 Some(url) => out.push_str(&escape_json_str(&url)),
                 None => out.push_str("null"),
             }
@@ -1698,6 +1820,16 @@ unsafe fn emit_flash_notification_for_hwnd(target: HWND) {
     );
 }
 
+pub fn push_settings_state_public() {
+    push_settings_state(false, None);
+}
+
+pub fn push_update_state_public() {
+    let cfg = settings::load_settings();
+    let json = updater::snapshot_json(&cfg.skipped_update_tag);
+    pinned_webview::push_raw_json(&json);
+}
+
 fn push_settings_state(toggle_modal: bool, error: Option<&str>) {
     let cfg = settings::load_settings();
     let auto_start = settings::is_auto_start_enabled();
@@ -1710,9 +1842,21 @@ fn push_settings_state(toggle_modal: bool, error: Option<&str>) {
         Some(e) => escape_json_str(e),
         None => "null".to_string(),
     };
+    let (display_dpi, display_scale, effective_ui_scale) = CTX.with(|cell| {
+        let guard = cell.borrow();
+        let dpi = guard
+            .as_ref()
+            .map(|c| c.current_dpi.max(96.0))
+            .unwrap_or(96.0);
+        let eff = guard
+            .as_ref()
+            .map(|c| c.effective_ui_scale)
+            .unwrap_or(cfg.ui_scale);
+        (dpi.round() as u32, ((dpi * 100.0) / 96.0).round() as u32, eff)
+    });
     let json = format!(
-        r#"{{"type":"{ty}","autoStart":{auto_start},"replaceStartMenu":{},"notifyToastEnabled":{},"error":{err_json}}}"#,
-        cfg.replace_start_menu, cfg.notify_toast_enabled
+        r#"{{"type":"{ty}","autoStart":{auto_start},"replaceStartMenu":{},"notifyToastEnabled":{},"onboardingCompleted":{},"version":"{KITE_VERSION}","displayDpi":{display_dpi},"displayScale":{display_scale},"uiScale":{:.2},"effectiveUiScale":{:.2},"error":{err_json}}}"#,
+        cfg.replace_start_menu, cfg.notify_toast_enabled, cfg.onboarding_completed, cfg.ui_scale, effective_ui_scale
     );
     pinned_webview::push_raw_json(&json);
 }
@@ -1835,7 +1979,7 @@ pub(crate) unsafe fn handle_power_action(action_str: &str) {
     }
 }
 
-fn escape_json_str(s: &str) -> String {
+pub(crate) fn escape_json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {
@@ -1854,6 +1998,10 @@ fn escape_json_str(s: &str) -> String {
 }
 
 pub fn push_clipboard_update() {
+    if !is_panel_visible() && (pinned_webview::is_suspended() || topbar_webview::is_suspended()) {
+        PENDING_CLIPBOARD_SYNC.store(true, Ordering::Release);
+        return;
+    }
     let items = clipboard::snapshot();
     let mut json = String::from(r#"{"type":"clipboard_update","items":["#);
     for (idx, it) in items.iter().enumerate() {
@@ -2049,7 +2197,7 @@ pub fn push_smtc_update() {
             json.push(',');
         }
         let s_icon = resolve_music_app_path(Some(&s.id), Some(&s.label), None)
-            .and_then(|p| apps::icon_data_url_for(&p));
+            .and_then(|p| apps::icon_url_for(&p));
         let icon_json = match s_icon {
             Some(url) => escape_json_str(&url),
             None => "null".to_string(),
@@ -2300,12 +2448,17 @@ pub unsafe fn handle_widget_action(
             let enabled = value.is_some_and(|v| v > 0.5);
             let mut cfg = settings::load_settings();
             cfg.replace_start_menu = enabled;
-            settings::save_settings(cfg);
+            settings::save_settings(&cfg);
             let hinst: windows::Win32::Foundation::HINSTANCE =
                 windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR::null())
                     .unwrap_or_default()
                     .into();
             hook::set_replace_start_menu(hinst, enabled);
+            CTX.with(|cell| {
+                if let Some(ctx) = cell.borrow().as_ref() {
+                    update_kite_tray_icon_tip(ctx.hwnd_topbar, enabled);
+                }
+            });
             log(&format!("[settings] replace_start_menu={enabled}"));
             push_settings_state(false, None);
         }
@@ -2313,10 +2466,47 @@ pub unsafe fn handle_widget_action(
             let enabled = value.is_some_and(|v| v > 0.5);
             let mut cfg = settings::load_settings();
             cfg.notify_toast_enabled = enabled;
-            settings::save_settings(cfg);
+            settings::save_settings(&cfg);
             notify_toast::set_enabled(enabled);
             log(&format!("[settings] notify_toast_enabled={enabled}"));
             push_settings_state(false, None);
+        }
+        "settings_set_ui_scale" => {
+            let scale = settings::clamp_ui_scale(value.unwrap_or(1.0) as f32);
+            let mut cfg = settings::load_settings();
+            cfg.ui_scale = scale;
+            settings::save_settings(&cfg);
+            apply_ui_scale(scale);
+            log(&format!("[settings] ui_scale={scale:.2}"));
+            push_settings_state(false, None);
+        }
+        "settings_dismiss_onboarding" => {
+            let mut cfg = settings::load_settings();
+            cfg.onboarding_completed = true;
+            settings::save_settings(&cfg);
+            log("[settings] onboarding completed");
+            push_settings_state(false, None);
+        }
+        "settings_open_modal" => {
+            push_settings_state(true, None);
+            push_update_state_public();
+        }
+        "update_check" => {
+            updater::check_async(true);
+        }
+        "update_download_apply" => {
+            updater::start_download_and_apply();
+        }
+        "update_skip_version" => {
+            let mut cfg = settings::load_settings();
+            cfg.skipped_update_tag = text.unwrap_or("").trim().to_string();
+            settings::save_settings(&cfg);
+            log(&format!("[updater] skipped tag={}", cfg.skipped_update_tag));
+            push_update_state_public();
+        }
+        "update_open_release" => {
+            let url = updater::release_html_url();
+            let _ = shell_open(hwnd_panel, &url);
         }
         "controls_open_settings" => {
             if let Some(target) = command.or(text) {
@@ -2428,8 +2618,12 @@ pub unsafe fn apply_widget_dock_bounds(has_left: bool, has_right: bool) {
                 (r, r)
             }
         };
+        let eff_scale =
+            compute_effective_ui_scale(wa, ctx.current_dpi, ctx.ui_scale, has_left, has_right);
+        ctx.effective_ui_scale = eff_scale;
+        let eff_dpi = ctx.current_dpi * eff_scale;
         let (effective_w, geom) =
-            compute_panel_geom(mon, wa, ctx.current_dpi, left_aligned, has_left, has_right);
+            compute_panel_geom(mon, wa, eff_dpi, left_aligned, has_left, has_right);
         if (ctx.state.panel_width - effective_w).abs() < 0.5
             && ctx.geom.is_some_and(|g| g.pan_w == geom.pan_w && g.x == geom.x)
         {
@@ -2442,12 +2636,14 @@ pub unsafe fn apply_widget_dock_bounds(has_left: bool, has_right: bool) {
             .as_ref()
             .map(|a| anim_sample(a).0)
             .unwrap_or(0);
-        Some((ctx.hwnd_topbar, ctx.hwnd_panel, geom, offset, ctx.current_dpi))
+        Some((ctx.hwnd_topbar, ctx.hwnd_panel, geom, offset, eff_dpi, eff_scale))
     });
 
-    let Some((hwnd_topbar, hwnd_panel, geom, offset, dpi)) = update else {
+    let Some((hwnd_topbar, hwnd_panel, geom, offset, dpi, eff_scale)) = update else {
         return;
     };
+    topbar_webview::set_zoom_factor(eff_scale as f64);
+    pinned_webview::set_zoom_factor(eff_scale as f64);
 
     let flags = SWP_NOZORDER | SWP_NOACTIVATE;
     let ok = BeginDeferWindowPos(2).ok().and_then(|mut hdwp: HDWP| {
@@ -2743,7 +2939,7 @@ unsafe fn update_ime_pos(hwnd: HWND) {
             return;
         };
         let (x_dip, y_dip) = ctx.renderer.active_caret_dip(&ctx.state);
-        let scale = ctx.current_dpi / 96.0;
+        let scale = (ctx.current_dpi * ctx.effective_ui_scale) / 96.0;
         let himc = ImmGetContext(hwnd);
         if !himc.is_invalid() {
             let cf = COMPOSITIONFORM {
@@ -2894,8 +3090,9 @@ unsafe fn handle_mouse_wheel(wparam: WPARAM, lparam: LPARAM) {
         if !ScreenToClient(ctx.hwnd_panel, &mut pt).as_bool() {
             return None;
         }
-        let x = pt.x as f32 * 96.0 / ctx.current_dpi.max(96.0);
-        let y = pt.y as f32 * 96.0 / ctx.current_dpi.max(96.0);
+        let eff_dpi = (ctx.current_dpi * ctx.effective_ui_scale).max(96.0);
+        let x = pt.x as f32 * 96.0 / eff_dpi;
+        let y = pt.y as f32 * 96.0 / eff_dpi;
         let layout = crate::layout::compute_panel_layout(&ctx.state);
         if layout.tray_area.contains(x, y) && layout.tray_max_scroll > 0 {
             let step = (delta_notches.abs().ceil() as usize).max(1) * 2;
@@ -3402,6 +3599,108 @@ unsafe fn handle_reactivate_restore_topmost() {
     }
 }
 
+/// 应用用户设定的界面与字体等比缩放（0.9 ~ 1.5），自动按当前工作区钳制以防超出屏幕。
+unsafe fn apply_ui_scale(desired_scale: f32) {
+    let left_aligned = is_taskbar_left_aligned();
+    let update = CTX.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let ctx = guard.as_mut()?;
+        ctx.ui_scale = settings::clamp_ui_scale(desired_scale);
+        let (mon, wa) = match (ctx.last_mon, ctx.last_wa) {
+            (Some(m), Some(w)) => (m, w),
+            _ => {
+                let r = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1040,
+                };
+                (r, r)
+            }
+        };
+        let eff_scale =
+            compute_effective_ui_scale(wa, ctx.current_dpi, ctx.ui_scale, ctx.dock_left, ctx.dock_right);
+        ctx.effective_ui_scale = eff_scale;
+        let eff_dpi = ctx.current_dpi * eff_scale;
+        let (effective_w, geom) =
+            compute_panel_geom(mon, wa, eff_dpi, left_aligned, ctx.dock_left, ctx.dock_right);
+        ctx.state.panel_width = effective_w;
+        ctx.geom = Some(geom);
+        Some((ctx.hwnd_topbar, ctx.hwnd_panel, geom, eff_dpi, eff_scale, ctx.visible))
+    });
+    let Some((tb, pn, geom, eff_dpi, eff_scale, visible)) = update else {
+        return;
+    };
+    topbar_webview::set_zoom_factor(eff_scale as f64);
+    pinned_webview::set_zoom_factor(eff_scale as f64);
+    if visible {
+        place_panels_initial(&geom, tb, pn, 0);
+        topbar_webview::resize_to_client(tb);
+        pinned_webview::resize_to_panel(pn, eff_dpi);
+        let _ = InvalidateRect(pn, None, false);
+        sync_overlay_tip();
+    }
+}
+
+/// 系统缩放比例变更或跨不同 DPI 显示器移动时，立即按新 DPI 重算双窗口与 WebView2 尺寸。
+unsafe fn handle_dpi_changed(hwnd: HWND, wparam: WPARAM) {
+    let dpi_from_msg = (wparam.0 & 0xFFFF) as u32;
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mon, wa) = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+        (mi.rcMonitor, mi.rcWork)
+    } else {
+        return;
+    };
+    let mon_dpi = get_monitor_dpi(hmon);
+    let new_dpi = if dpi_from_msg >= 96 {
+        dpi_from_msg as f32
+    } else {
+        mon_dpi
+    };
+    let left_aligned = is_taskbar_left_aligned();
+    let update = CTX.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let ctx = guard.as_mut()?;
+        if (ctx.current_dpi - new_dpi).abs() < 0.5 && ctx.last_wa == Some(wa) {
+            return None;
+        }
+        ctx.current_dpi = new_dpi;
+        ctx.last_mon = Some(mon);
+        ctx.last_wa = Some(wa);
+        let eff_scale =
+            compute_effective_ui_scale(wa, new_dpi, ctx.ui_scale, ctx.dock_left, ctx.dock_right);
+        ctx.effective_ui_scale = eff_scale;
+        let eff_dpi = new_dpi * eff_scale;
+        let (effective_w, geom) =
+            compute_panel_geom(mon, wa, eff_dpi, left_aligned, ctx.dock_left, ctx.dock_right);
+        ctx.state.panel_width = effective_w;
+        ctx.geom = Some(geom);
+        if !ctx.visible {
+            return None;
+        }
+        Some((ctx.hwnd_topbar, ctx.hwnd_panel, geom, eff_dpi, eff_scale))
+    });
+    let _ = hwnd;
+    if let Some((tb, pn, geom, dpi, eff_scale)) = update {
+        log(&format!(
+            "[dpi] changed dpi={dpi:.0} ui_scale={eff_scale:.2} pan={}x{} top={}x{}",
+            geom.pan_w, geom.pan_h, geom.top_w, geom.top_h
+        ));
+        topbar_webview::set_zoom_factor(eff_scale as f64);
+        pinned_webview::set_zoom_factor(eff_scale as f64);
+        place_panels_initial(&geom, tb, pn, 0);
+        topbar_webview::resize_to_client(tb);
+        pinned_webview::resize_to_panel(pn, dpi);
+        push_settings_state(false, None);
+    }
+}
+
 unsafe extern "system" fn topbar_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -3410,7 +3709,10 @@ unsafe extern "system" fn topbar_wndproc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
-        WM_DPICHANGED => LRESULT(0),
+        WM_DPICHANGED => {
+            handle_dpi_changed(hwnd, wparam);
+            LRESULT(0)
+        }
         WM_SIZE => {
             topbar_webview::resize_to_client(hwnd);
             windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -3511,8 +3813,33 @@ unsafe extern "system" fn topbar_wndproc(
         }
         WM_KITE_TRAY => {
             let event = lparam.0 as u32;
-            if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
-                show_kite_exit_menu(hwnd);
+            match event {
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                    // 防止双击时先收到 WM_LBUTTONUP 又收到 WM_LBUTTONDBLCLK 导致开后立刻关
+                    let allow = {
+                        let lock = LAST_TRAY_TOGGLE.get_or_init(|| std::sync::Mutex::new(None));
+                        if let Ok(mut last) = lock.lock() {
+                            let now = Instant::now();
+                            let ok = last
+                                .map(|t| now.duration_since(t).as_millis() >= 450)
+                                .unwrap_or(true);
+                            if ok {
+                                *last = Some(now);
+                            }
+                            ok
+                        } else {
+                            true
+                        }
+                    };
+                    if allow {
+                        log(&format!("[tray] toggle from tray icon (event={event:#x})"));
+                        toggle_panels();
+                    }
+                }
+                WM_RBUTTONUP | WM_CONTEXTMENU => {
+                    show_kite_exit_menu(hwnd);
+                }
+                _ => {}
             }
             LRESULT(0)
         }
@@ -3616,6 +3943,15 @@ unsafe extern "system" fn topbar_wndproc(
                 } else {
                     overlay_tip::hide();
                 }
+            } else if wparam.0 == TIMER_SUSPEND_ID {
+                let _ = KillTimer(hwnd, TIMER_SUSPEND_ID);
+                if !is_panel_visible() {
+                    push_json_to_both_webviews(r#"{"type":"panel_visibility","visible":false}"#);
+                    topbar_webview::suspend_for_background();
+                    pinned_webview::suspend_for_background();
+                    apps::trim_memory_caches();
+                    trim_self_working_set();
+                }
             } else if wparam.0 == TIMER_QUIT_ID {
                 log("[timer] auto exit");
                 let _ = DestroyWindow(hwnd);
@@ -3685,12 +4021,15 @@ unsafe extern "system" fn panel_wndproc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
-        WM_DPICHANGED => LRESULT(0),
+        WM_DPICHANGED => {
+            handle_dpi_changed(hwnd, wparam);
+            LRESULT(0)
+        }
         WM_SIZE => {
             let dpi = CTX.with(|cell| {
                 cell.borrow()
                     .as_ref()
-                    .map(|c| c.current_dpi)
+                    .map(|c| c.current_dpi * c.effective_ui_scale)
                     .unwrap_or(96.0)
             });
             pinned_webview::resize_to_panel(hwnd, dpi);
@@ -3705,9 +4044,10 @@ unsafe extern "system" fn panel_wndproc(
                         state,
                         renderer,
                         current_dpi,
+                        effective_ui_scale,
                         ..
                     } = ctx;
-                    renderer.render_panel(hwnd, hdc, state, *current_dpi);
+                    renderer.render_panel(hwnd, hdc, state, *current_dpi * *effective_ui_scale);
                 }
             });
             let _ = EndPaint(hwnd, &ps);
@@ -3990,6 +4330,10 @@ unsafe extern "system" fn panel_wndproc(
             }
             LRESULT(0)
         }
+        updater::WM_KITE_UPDATE_STATE => {
+            push_update_state_public();
+            LRESULT(0)
+        }
         WM_ACTIVATE => {
             if (wparam.0 as u32 & 0xFFFF) == WA_INACTIVE {
                 check_deactivate_hide(lparam);
@@ -4033,6 +4377,14 @@ unsafe extern "system" fn panel_wndproc(
     }
 }
 
+fn kite_tray_tip(replace_start_menu: bool) -> String {
+    if replace_start_menu {
+        format!("Kite v{KITE_VERSION} (Win)")
+    } else {
+        format!("Kite v{KITE_VERSION} (Win+S)")
+    }
+}
+
 /// 用公开的 Shell_NotifyIcon 给 Kite 自己挂一枚通知区域图标。
 /// 新图标由系统放进「显示隐藏的图标」，不改系统托盘策略。
 unsafe fn add_kite_tray_icon(hwnd: HWND) {
@@ -4049,8 +4401,9 @@ unsafe fn add_kite_tray_icon(hwnd: HWND) {
         log("[tray] resident icon skipped, application icon missing");
         return;
     }
+    let cfg = settings::load_settings();
     let mut tip = [0u16; 128];
-    let text = wide("Kite");
+    let text = wide(&kite_tray_tip(cfg.replace_start_menu));
     let n = text.len().min(tip.len());
     tip[..n].copy_from_slice(&text[..n]);
     let nid = NOTIFYICONDATAW {
@@ -4068,6 +4421,22 @@ unsafe fn add_kite_tray_icon(hwnd: HWND) {
     log(&format!("[tray] resident icon add={added}"));
 }
 
+unsafe fn update_kite_tray_icon_tip(hwnd: HWND, replace_start_menu: bool) {
+    let mut tip = [0u16; 128];
+    let text = wide(&kite_tray_tip(replace_start_menu));
+    let n = text.len().min(tip.len());
+    tip[..n].copy_from_slice(&text[..n]);
+    let nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: KITE_TRAY_ID,
+        uFlags: NIF_TIP,
+        szTip: tip,
+        ..Default::default()
+    };
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
 unsafe fn remove_kite_tray_icon(hwnd: HWND) {
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -4082,8 +4451,37 @@ unsafe fn show_kite_exit_menu(hwnd: HWND) {
     let Ok(menu) = CreatePopupMenu() else {
         return;
     };
-    let label = wide("退出");
-    if AppendMenuW(menu, MF_STRING, KITE_TRAY_EXIT, PCWSTR(label.as_ptr())).is_err() {
+    let cfg = settings::load_settings();
+    let open_text = if cfg.replace_start_menu {
+        "打开 Kite (Win)"
+    } else {
+        "打开 Kite (Win+S)"
+    };
+    let open_label = wide(open_text);
+    let settings_label = wide("设置");
+    let avail_update = updater::available_release_tag_and_url();
+    let ver_text = if let Some((tag, _)) = &avail_update {
+        format!("发现新版本 {tag}（点击更新）")
+    } else {
+        format!("Kite v{KITE_VERSION}")
+    };
+    let ver_label = wide(&ver_text);
+    let ver_flags = if avail_update.is_some() {
+        MF_STRING
+    } else {
+        MF_STRING | MF_GRAYED
+    };
+    let exit_label = wide("退出");
+    let _ = AppendMenuW(menu, MF_STRING, KITE_TRAY_OPEN, PCWSTR(open_label.as_ptr()));
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        KITE_TRAY_SETTINGS,
+        PCWSTR(settings_label.as_ptr()),
+    );
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, ver_flags, KITE_TRAY_VERSION, PCWSTR(ver_label.as_ptr()));
+    if AppendMenuW(menu, MF_STRING, KITE_TRAY_EXIT, PCWSTR(exit_label.as_ptr())).is_err() {
         let _ = DestroyMenu(menu);
         return;
     }
@@ -4093,9 +4491,22 @@ unsafe fn show_kite_exit_menu(hwnd: HWND) {
     let cmd = TrackPopupMenu(menu, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, None);
     let _ = DestroyMenu(menu);
     let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
-    if cmd.0 == KITE_TRAY_EXIT as i32 {
-        log("[tray] exit from notification icon");
-        let _ = DestroyWindow(hwnd);
+    match cmd.0 as usize {
+        KITE_TRAY_OPEN => {
+            log("[tray] open from notification icon menu");
+            show_panels();
+        }
+        KITE_TRAY_SETTINGS | KITE_TRAY_VERSION => {
+            log("[tray] settings/update from notification icon menu");
+            show_panels();
+            push_settings_state(true, None);
+            push_update_state_public();
+        }
+        KITE_TRAY_EXIT => {
+            log("[tray] exit from notification icon");
+            let _ = DestroyWindow(hwnd);
+        }
+        _ => {}
     }
 }
 
@@ -4105,6 +4516,7 @@ fn main() {
     }));
 
     let opts = parse_cli();
+    updater::cleanup_old_binary();
     let pid = unsafe { GetCurrentProcessId() };
     let exe_str = std::env::current_exe()
         .map(|p| p.display().to_string())
@@ -4124,18 +4536,37 @@ fn main() {
     }
 
     unsafe {
-        let mutex = CreateMutexW(
-            None,
-            false,
-            PCWSTR(wide("Local\\KiteSingleInstanceMutex").as_ptr()),
-        )
-        .ok();
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            log("[info] another Kite instance is already running, exit");
-            if let Some(h) = mutex {
-                let _ = CloseHandle(h);
+        let mut mutex = None;
+        let max_attempts = if opts.post_update { 25 } else { 1 };
+        for attempt in 0..max_attempts {
+            let h = CreateMutexW(
+                None,
+                false,
+                PCWSTR(wide("Local\\KiteSingleInstanceMutex").as_ptr()),
+            )
+            .ok();
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                if let Some(h) = h {
+                    let _ = CloseHandle(h);
+                }
+                if opts.post_update && attempt + 1 < max_attempts {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                }
+                log("[info] another Kite instance is already running");
+                if !opts.silent {
+                    let cls = wide("KiteTopBarWindow");
+                    if let Ok(existing) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
+                        if !existing.0.is_null() {
+                            log("[info] waking existing Kite instance");
+                            let _ = PostMessageW(existing, WM_KITE_TOGGLE, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
+                return;
             }
-            return;
+            mutex = h;
+            break;
         }
 
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -4247,12 +4678,17 @@ fn main() {
             .map(parse_dock_flags_from_layout_json)
             .unwrap_or((false, false));
 
+        let initial_settings = settings::load_settings();
+        let initial_ui_scale = settings::clamp_ui_scale(initial_settings.ui_scale);
+
         CTX.with(|cell| {
             *cell.borrow_mut() = Some(AppCtx {
                 hwnd_topbar,
                 hwnd_panel,
                 visible: false,
                 current_dpi: 96.0,
+                ui_scale: initial_ui_scale,
+                effective_ui_scale: initial_ui_scale,
                 dock_left: initial_dock_left,
                 dock_right: initial_dock_right,
                 last_mon: None,
@@ -4269,7 +4705,8 @@ fn main() {
             });
         });
 
-        let initial_settings = settings::load_settings();
+        topbar_webview::set_zoom_factor(initial_ui_scale as f64);
+        pinned_webview::set_zoom_factor(initial_ui_scale as f64);
         overlay_tip::init(hinst_f);
         notify_toast::init(hinst_f, activate_notification_app);
         notify_toast::set_enabled(initial_settings.notify_toast_enabled);
@@ -4282,6 +4719,11 @@ fn main() {
         controls::start_worker();
         apps::start_scan(hwnd_panel.0 as isize);
         request_pins_import_if_needed(hwnd_panel);
+        updater::set_hwnds(hwnd_panel.0 as isize, hwnd_topbar.0 as isize);
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            updater::check_async(false);
+        });
 
         tray_proxy::start_proxy(hwnd_panel.0 as isize);
         std::thread::spawn(|| {
@@ -4316,13 +4758,18 @@ fn main() {
         WM_TASKBAR_CREATED.store(taskbar_created, Ordering::Relaxed);
         add_kite_tray_icon(hwnd_topbar);
 
-        let _ = SetTimer(hwnd_topbar, TIMER_TICK_ID, 500, None);
         if opts.secs > 0 {
             let _ = SetTimer(hwnd_topbar, TIMER_QUIT_ID, (opts.secs * 1000) as u32, None);
         }
 
-        if opts.show_on_start {
+        if opts.show_on_start
+            || opts.post_update
+            || (!opts.silent && !initial_settings.onboarding_completed)
+        {
             show_panels();
+        } else {
+            // 静默后台启动时，等待首次 WebView2 挂载就绪后再进入低内存挂起态
+            let _ = SetTimer(hwnd_topbar, TIMER_SUSPEND_ID, 4500, None);
         }
 
         let mut msg = MSG::default();

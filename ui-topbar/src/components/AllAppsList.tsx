@@ -75,7 +75,7 @@ export const AllAppsList: React.FC<AllAppsListProps> = ({
 
   const sections = useMemo(() => {
     const visible = apps.filter((a) =>
-      filter === "recent" ? a.recent : filter === "system" ? a.system : true,
+      filter === "recent" ? a.recent && !a.system : filter === "system" ? a.system : !a.system,
     );
     visible.sort((a, b) => {
       const ord =
@@ -149,6 +149,8 @@ export const AllAppsList: React.FC<AllAppsListProps> = ({
           <img
             src={app.iconUrl}
             alt=""
+            loading="lazy"
+            decoding="async"
             draggable={false}
             className="w-7 h-7 rounded-[7px] object-contain shrink-0"
           />

@@ -218,11 +218,24 @@ pub fn save_groups(groups: &[PinGroup]) {
 
 fn read_start_pins() -> Option<Vec<StartPin>> {
     let dir = kite_dir()?;
-    let layout = dir.join("start-layout.json");
+    let layout_json = dir.join("start-layout.json");
+    let layout_xml = dir.join("start-layout.xml");
     let apps = dir.join("start-apps.json");
     let script = format!(
-        "$ErrorActionPreference='Stop'; Export-StartLayout -Path '{}'; Get-StartApps | ConvertTo-Json -Compress | Set-Content -LiteralPath '{}' -Encoding UTF8; 'OK'",
-        ps_quote(&layout),
+        r#"$ErrorActionPreference='Stop';
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
+$build = [Environment]::OSVersion.Version.Build;
+if ($build -ge 22000) {{
+    Export-StartLayout -Path '{}';
+    'FORMAT=JSON';
+}} else {{
+    Export-StartLayout -Path '{}';
+    'FORMAT=XML';
+}}
+Get-StartApps | ConvertTo-Json -Compress | Set-Content -LiteralPath '{}' -Encoding UTF8;
+'OK'"#,
+        ps_quote(&layout_json),
+        ps_quote(&layout_xml),
         ps_quote(&apps)
     );
     let output = Command::new("powershell.exe")
@@ -233,14 +246,51 @@ fn read_start_pins() -> Option<Vec<StartPin>> {
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         crate::log(&format!("[pins] Export-StartLayout failed: {}", err.trim()));
-        return None;
+        // 即使导出布局失败（如 Win10 组策略/权限限制），仍返回空数组以触发默认常用应用兜底
+        return Some(Vec::new());
     }
-    let layout_text = read_text(&layout);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let layout_path = if stdout.contains("FORMAT=XML") {
+        &layout_xml
+    } else if stdout.contains("FORMAT=JSON") {
+        &layout_json
+    } else if layout_xml.exists() && !layout_json.exists() {
+        &layout_xml
+    } else {
+        &layout_json
+    };
+    let layout_text = read_text(layout_path);
     let apps_text = read_text(&apps);
     let names = parse_app_names(&apps_text);
+    let pins = parse_start_layout_pins(&layout_text, &names);
+    crate::log(&format!(
+        "[pins] start menu pins={} (format={})",
+        pins.len(),
+        if layout_text.trim_start().starts_with('<') {
+            "xml"
+        } else {
+            "json"
+        }
+    ));
+    Some(pins)
+}
+
+/// 根据内容自动按 XML（Windows 10）或 JSON（Windows 11）解析开始菜单固定项。
+pub(crate) fn parse_start_layout_pins(
+    layout_text: &str,
+    names: &HashMap<String, String>,
+) -> Vec<StartPin> {
+    if layout_text.trim_start().starts_with('<') {
+        parse_xml_start_pins(layout_text, names)
+    } else {
+        parse_json_start_pins(layout_text, names)
+    }
+}
+
+fn parse_json_start_pins(layout_text: &str, names: &HashMap<String, String>) -> Vec<StartPin> {
     let mut pins = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for raw in json_string_values(&layout_text, "desktopAppLink") {
+    for raw in json_string_values(layout_text, "desktopAppLink") {
         let path = expand_env(&raw);
         let key = lnk_key(&path);
         if !seen.insert(key.clone()) {
@@ -256,7 +306,7 @@ fn read_start_pins() -> Option<Vec<StartPin>> {
             target: path,
         });
     }
-    for raw in json_string_values(&layout_text, "packagedAppId") {
+    for raw in json_string_values(layout_text, "packagedAppId") {
         let key = pkg_key(&raw);
         if !seen.insert(key.clone()) {
             continue;
@@ -271,8 +321,190 @@ fn read_start_pins() -> Option<Vec<StartPin>> {
             target: format!("shell:AppsFolder\\{raw}"),
         });
     }
-    crate::log(&format!("[pins] start menu pins={}", pins.len()));
-    Some(pins)
+    pins
+}
+
+/// 解析 Windows 10 `Export-StartLayout` 输出的 XML 格式固定项：
+/// - `DesktopApplicationLinkPath`（.lnk 快捷方式路径）
+/// - `DesktopApplicationID`（桌面应用 ID）
+/// - `AppUserModelID`（UWP / 商店应用 AUMID）
+fn parse_xml_start_pins(xml_text: &str, names: &HashMap<String, String>) -> Vec<StartPin> {
+    let mut pins = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for raw in xml_attr_values(xml_text, "DesktopApplicationLinkPath") {
+        let path = expand_env(&xml_unescape(&raw));
+        if path.trim().is_empty() {
+            continue;
+        }
+        let key = lnk_key(&path);
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let name = Path::new(&path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "应用".to_string());
+        pins.push(StartPin {
+            key,
+            name,
+            target: path,
+        });
+    }
+
+    for attr in ["DesktopApplicationID", "AppUserModelID"] {
+        for raw in xml_attr_values(xml_text, attr) {
+            let id = xml_unescape(&raw).trim().to_string();
+            if id.is_empty() {
+                continue;
+            }
+            let key = pkg_key(&id);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let name = names
+                .get(&id.to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| {
+                    Path::new(&id)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty() && !s.contains('!'))
+                        .unwrap_or_else(|| id.clone())
+                });
+            pins.push(StartPin {
+                key,
+                name,
+                target: format!("shell:AppsFolder\\{id}"),
+            });
+        }
+    }
+    pins
+}
+
+fn xml_attr_values(xml: &str, attr: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let needle = format!("{attr}=");
+    let mut rest = xml;
+    while let Some(pos) = rest.find(&needle) {
+        // 确保属性名前是空白或标签起点，避免部分匹配后缀
+        if pos > 0 {
+            let prev = rest.as_bytes()[pos - 1];
+            if !prev.is_ascii_whitespace() && prev != b'<' {
+                rest = &rest[pos + needle.len()..];
+                continue;
+            }
+        }
+        let after = rest[pos + needle.len()..].trim_start();
+        let quote = match after.chars().next() {
+            Some('"') => '"',
+            Some('\'') => '\'',
+            _ => {
+                rest = after;
+                continue;
+            }
+        };
+        let body = &after[1..];
+        if let Some(end) = body.find(quote) {
+            out.push(body[..end].to_string());
+            rest = &body[end + 1..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+/// 当系统开始菜单无固定项或读取失败时，从已扫描的常用应用中挑选最多 10 项作为默认初始固定。
+pub(crate) fn pick_default_pins(apps: &[crate::apps::InstalledApp]) -> Vec<StartPin> {
+    const PRIORITY: &[&str] = &[
+        "microsoft edge",
+        "edge",
+        "chrome",
+        "google chrome",
+        "firefox",
+        "wechat",
+        "微信",
+        "qq",
+        "feishu",
+        "飞书",
+        "dingtalk",
+        "钉钉",
+        "wps",
+        "word",
+        "excel",
+        "powerpoint",
+        "vscode",
+        "visual studio code",
+        "cursor",
+        "notepad++",
+        "netease",
+        "网易云音乐",
+        "spotify",
+        "qq音乐",
+        "steam",
+        "7-zip",
+        "clash",
+        "notion",
+        "obsidian",
+    ];
+    let mut picked: Vec<StartPin> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let push_app = |app: &crate::apps::InstalledApp,
+                    picked: &mut Vec<StartPin>,
+                    seen: &mut std::collections::HashSet<String>| {
+        if picked.len() >= 10 {
+            return;
+        }
+        let target = if !app.lnk_path.is_empty() {
+            &app.lnk_path
+        } else {
+            &app.target
+        };
+        if target.trim().is_empty() {
+            return;
+        }
+        let key = key_for_target(target);
+        if seen.insert(key.clone()) {
+            picked.push(StartPin {
+                key,
+                name: app.name.clone(),
+                target: target.to_string(),
+            });
+        }
+    };
+
+    for kw in PRIORITY {
+        for app in apps {
+            if app.system {
+                continue;
+            }
+            if app.name.to_lowercase().contains(kw) || app.target.to_lowercase().contains(kw) {
+                push_app(app, &mut picked, &mut seen);
+            }
+        }
+    }
+    for app in apps {
+        if app.system {
+            continue;
+        }
+        push_app(app, &mut picked, &mut seen);
+    }
+    if picked.is_empty() {
+        for app in apps {
+            push_app(app, &mut picked, &mut seen);
+        }
+    }
+    picked
 }
 
 fn ps_quote(path: &Path) -> String {
@@ -321,14 +553,22 @@ fn expand_env(raw: &str) -> String {
     out
 }
 
-fn parse_app_names(text: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+pub(crate) fn parse_start_apps_list(text: &str) -> Vec<(String, String)> {
+    let mut list = Vec::new();
     for part in text.split("},{") {
         let names = json_string_values(part, "Name");
         let ids = json_string_values(part, "AppID");
         if let (Some(name), Some(id)) = (names.first(), ids.first()) {
-            map.insert(id.to_lowercase(), name.clone());
+            list.push((name.clone(), id.clone()));
         }
+    }
+    list
+}
+
+fn parse_app_names(text: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for (name, id) in parse_start_apps_list(text) {
+        map.insert(id.to_lowercase(), name);
     }
     map
 }
@@ -408,4 +648,97 @@ fn json_unescape(raw: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_start_layout_pins, pick_default_pins};
+    use crate::apps::InstalledApp;
+    use std::collections::HashMap;
+
+    #[test]
+    fn parses_win10_xml_start_layout() {
+        let xml = r#"
+<LayoutModificationTemplate xmlns:start="http://schemas.microsoft.com/Start/2014/StartLayout">
+  <DefaultLayoutOverride>
+    <StartLayoutCollection>
+      <start:Group Name="常用">
+        <start:DesktopApplicationTile Size="2x2" Column="0" Row="0" DesktopApplicationLinkPath="%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs\Google Chrome.lnk" />
+        <start:DesktopApplicationTile Size="2x2" Column="2" Row="0" DesktopApplicationID="Microsoft.VisualStudioCode" />
+        <start:Tile Size="2x2" Column="4" Row="0" AppUserModelID="Microsoft.WindowsStore_8wekyb3d8bbwe!App" />
+      </start:Group>
+    </StartLayoutCollection>
+  </DefaultLayoutOverride>
+</LayoutModificationTemplate>
+"#;
+        let mut names = HashMap::new();
+        names.insert(
+            "microsoft.windowsstore_8wekyb3d8bbwe!app".to_string(),
+            "Microsoft Store".to_string(),
+        );
+        names.insert(
+            "microsoft.visualstudiocode".to_string(),
+            "Visual Studio Code".to_string(),
+        );
+
+        let pins = parse_start_layout_pins(xml, &names);
+        assert_eq!(pins.len(), 3);
+        assert_eq!(pins[0].name, "Google Chrome");
+        assert!(pins[0].key.starts_with("lnk:"));
+        assert_eq!(pins[1].name, "Visual Studio Code");
+        assert_eq!(pins[1].target, "shell:AppsFolder\\Microsoft.VisualStudioCode");
+        assert_eq!(pins[2].name, "Microsoft Store");
+        assert_eq!(
+            pins[2].target,
+            "shell:AppsFolder\\Microsoft.WindowsStore_8wekyb3d8bbwe!App"
+        );
+    }
+
+    #[test]
+    fn parses_win11_json_start_layout() {
+        let json = r#"{"pinnedList":[{"desktopAppLink":"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Cursor.lnk"},{"packagedAppId":"OpenAI.Codex_2p2nqsd0c76g0!App"}]}"#;
+        let mut names = HashMap::new();
+        names.insert("openai.codex_2p2nqsd0c76g0!app".to_string(), "ChatGPT".to_string());
+        let pins = parse_start_layout_pins(json, &names);
+        assert_eq!(pins.len(), 2);
+        assert_eq!(pins[0].name, "Cursor");
+        assert_eq!(pins[1].name, "ChatGPT");
+    }
+
+    #[test]
+    fn picks_default_pins_prioritizing_common_non_system_apps() {
+        let apps = vec![
+            InstalledApp {
+                name: "Calculator".to_string(),
+                lnk_path: "shell:AppsFolder\\calc".to_string(),
+                target: "shell:AppsFolder\\calc".to_string(),
+                section: 'C',
+                sort_key: "calculator".to_string(),
+                recent: false,
+                system: true,
+            },
+            InstalledApp {
+                name: "Random Tool".to_string(),
+                lnk_path: "C:\\random.lnk".to_string(),
+                target: "C:\\random.exe".to_string(),
+                section: 'R',
+                sort_key: "random".to_string(),
+                recent: false,
+                system: false,
+            },
+            InstalledApp {
+                name: "Google Chrome".to_string(),
+                lnk_path: "C:\\chrome.lnk".to_string(),
+                target: "C:\\chrome.exe".to_string(),
+                section: 'G',
+                sort_key: "chrome".to_string(),
+                recent: false,
+                system: false,
+            },
+        ];
+        let picked = pick_default_pins(&apps);
+        assert_eq!(picked.len(), 2);
+        assert_eq!(picked[0].name, "Google Chrome");
+        assert_eq!(picked[1].name, "Random Tool");
+    }
 }
